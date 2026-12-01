@@ -1,0 +1,28 @@
+/**
+ * 台股模擬交易 — 全域設定
+ * 這裡的值都可以在「專案設定 → 指令碼屬性」用同名 key 覆寫（值用 JSON 格式，例如 1000000 或 true）。
+ */
+var APP = {
+  NAME: '台股模擬交易',
+  INITIAL_CASH: 1000000,      // 新帳號起始虛擬幣
+  FEE_RATE: 0.001425,         // 手續費率
+  FEE_DISCOUNT: 1,            // 手續費折數（0.6 = 六折）
+  MIN_FEE: 20,                // 整股最低手續費
+  MIN_FEE_ODD: 1,             // 零股最低手續費
+  TAX_RATE: 0.003,            // 證交稅（股票，賣出時收）
+  TAX_RATE_ETF: 0.001,        // 證交稅（ETF，00 開頭）
+  SESSION_START: 900,         // 開盤 09:00
+  SESSION_END: 1330,          // 收盤 13:30
+  QUOTE_TTL_SEC: 15,          // 報價快取秒數，超過就重新抓
+  TOKEN_DAYS: 30,             // 登入有效天數
+  ALWAYS_OPEN: false,         // true = 不管時間都能成交（練習 / 示範用）
+  DEFAULT_WATCH: ['2330', '2317', '2454', '2308', '2382', '2881', '2882', '2603', '0050', '0056', '00878', '3008']
+};
+
+function conf(key) {
+  try {
+    var v = PropertiesService.getScriptProperties().getProperty(key);
+    if (v !== null && v !== undefined && v !== '') return JSON.parse(v);
+  } catch (e) { /* 用預設值 */ }
+  return APP[key];
+}

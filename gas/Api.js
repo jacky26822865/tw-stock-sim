@@ -1,0 +1,318 @@
+/**
+ * Web App 入口。前端用 POST（Content-Type: text/plain，避免 CORS 預檢）送 JSON：
+ *   { action: 'login', username, password }
+ *   { action: 'order', token, symbol, side, type, price, shares }
+ * 回傳 { ok: true, data } 或 { ok: false, error }
+ */
+
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  if (!p.action) p.action = 'ping';
+  return json_(handle_(p));
+}
+
+function doPost(e) {
+  var body = {};
+  try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (err) { return json_({ ok: false, error: 'JSON 格式錯誤' }); }
+  return json_(handle_(body));
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+var PUBLIC_ACTIONS = {
+  ping: function () { return { app: APP.name || APP.NAME, time: Date.now(), market: marketStatus() }; },
+  register: function (p) { return register_(p); },
+  login: function (p) { return login_(p); },
+  market: function () { return { status: marketStatus(), indices: getIndices() }; },
+  quotes: function (p) { return getQuotes(toList_(p.symbols)); },
+  search: function (p) { return searchStocks(p.q); },
+  history: function (p) { return getHistory(String(p.symbol), num_(p.months) || 6); },
+  leaderboard: function () { return leaderboard_(); },
+  config: function () {
+    return { initialCash: conf('INITIAL_CASH'), feeRate: conf('FEE_RATE'), feeDiscount: conf('FEE_DISCOUNT'), minFee: conf('MIN_FEE'),
+      minFeeOdd: conf('MIN_FEE_ODD'), taxRate: conf('TAX_RATE'), taxRateEtf: conf('TAX_RATE_ETF'), alwaysOpen: !!conf('ALWAYS_OPEN') };
+  }
+};
+
+var AUTH_ACTIONS = {
+  me: function (u) { return account_(u); },
+  home: function (u) {
+    var wl = watchSymbols_(u.id);
+    return { account: account_(u), watchlist: wl, quotes: getQuotes(wl), market: { status: marketStatus(), indices: getIndices() } };
+  },
+  order: function (u, p) { return placeOrder(u, p); },
+  cancel: function (u, p) { return cancelOrder(u, String(p.id)); },
+  orders: function (u, p) { return listOrders_(u, p); },
+  watchlist: function (u) { var wl = watchSymbols_(u.id); return { watchlist: wl, quotes: getQuotes(wl) }; },
+  watchAdd: function (u, p) { return watchAdd_(u, String(p.symbol)); },
+  watchRemove: function (u, p) { return watchRemove_(u, String(p.symbol)); },
+  equity: function (u) { return equityHistory_(u); },
+  reset: function (u) { return resetAccount_(u); },
+  logout: function (u) { return logout_(u); }
+};
+
+function handle_(p) {
+  try {
+    var action = String(p.action || '');
+    if (PUBLIC_ACTIONS[action]) return { ok: true, data: PUBLIC_ACTIONS[action](p) };
+    if (AUTH_ACTIONS[action]) {
+      var user = auth_(p.token);
+      return { ok: true, data: AUTH_ACTIONS[action](user, p) };
+    }
+    return { ok: false, error: '未知的 action：' + action };
+  } catch (err) {
+    if (err instanceof AppError) return { ok: false, error: err.message, code: err.code || '' };
+    console.error(err && err.stack || err);
+    return { ok: false, error: '系統錯誤：' + (err && err.message || err) };
+  }
+}
+
+function toList_(v) {
+  if (Array.isArray(v)) return v;
+  return String(v || '').split(',').filter(String);
+}
+
+/* ---------- 帳號 ---------- */
+
+function register_(p) {
+  var username = String(p.username || '').trim().toLowerCase();
+  var password = String(p.password || '');
+  var displayName = String(p.displayName || '').trim() || username;
+  if (!/^[a-z0-9_]{3,20}$/.test(username)) fail_('帳號需為 3–20 個英數字或底線');
+  if (password.length < 6) fail_('密碼至少 6 個字');
+  if (displayName.length > 20) fail_('暱稱最多 20 個字');
+  return withLock_(function () {
+    var users = T('Users');
+    if (users.find(function (u) { return u.username === username; })) fail_('這個帳號已經有人用了');
+    var salt = uuid_().replace(/-/g, '').slice(0, 16);
+    var token = uuid_();
+    var user = users.insert({
+      id: 'U' + Date.now().toString(36).toUpperCase(), username: username, displayName: displayName,
+      passHash: hashPassword_(password, salt), salt: salt, token: token, tokenAt: Date.now(),
+      cash: conf('INITIAL_CASH'), createdAt: Date.now(), lastLogin: Date.now(), resets: 0
+    });
+    var wl = T('Watchlist');
+    (conf('DEFAULT_WATCH') || []).forEach(function (s, i) { wl.insert({ userId: user.id, symbol: s, addedAt: Date.now() + i }); });
+    return { token: token, user: publicUser_(user) };
+  });
+}
+
+function login_(p) {
+  var username = String(p.username || '').trim().toLowerCase();
+  var password = String(p.password || '');
+  return withLock_(function () {
+    var users = T('Users');
+    var u = users.find(function (x) { return x.username === username; });
+    if (!u || hashPassword_(password, u.salt) !== u.passHash) fail_('帳號或密碼錯誤');
+    // 同一個帳號可在多個裝置登入：token 還有效就沿用
+    if (!u.token || Date.now() - num_(u.tokenAt) > conf('TOKEN_DAYS') * 86400000) {
+      u.token = uuid_();
+      u.tokenAt = Date.now();
+    }
+    u.lastLogin = Date.now();
+    users.update(u);
+    return { token: u.token, user: publicUser_(u) };
+  });
+}
+
+function logout_(u) {
+  return withLock_(function () {
+    var users = T('Users');
+    var me = users.find(function (x) { return x.id === u.id; });
+    me.token = '';
+    users.update(me);
+    return true;
+  });
+}
+
+function auth_(token) {
+  token = String(token || '');
+  if (!token) { var e = new AppError('請先登入'); e.code = 'AUTH'; throw e; }
+  var u = T('Users').find(function (x) { return x.token === token; });
+  if (!u || Date.now() - num_(u.tokenAt) > conf('TOKEN_DAYS') * 86400000) {
+    var e2 = new AppError('登入已過期，請重新登入'); e2.code = 'AUTH'; throw e2;
+  }
+  return u;
+}
+
+function publicUser_(u) {
+  return { id: u.id, username: u.username, displayName: u.displayName, createdAt: num_(u.createdAt), resets: num_(u.resets) };
+}
+
+function resetAccount_(u) {
+  withLock_(function () {
+    var users = T('Users');
+    var me = users.find(function (x) { return x.id === u.id; });
+    me.cash = conf('INITIAL_CASH');
+    me.resets = num_(me.resets) + 1;
+    users.update(me);
+    var h = T('Holdings');
+    h.removeAll(h.filter(function (x) { return x.userId === u.id; }));
+    var orders = T('Orders');
+    orders.filter(function (o) { return o.userId === u.id && o.status === 'PENDING'; }).forEach(function (o) {
+      o.status = 'CANCELLED'; o.note = '帳戶重置'; orders.update(o);
+    });
+    var eq = T('Equity');
+    eq.removeAll(eq.filter(function (x) { return x.userId === u.id; }));
+  });
+  return account_(auth_(u.token));
+}
+
+/* ---------- 帳戶 / 庫存 ---------- */
+
+function account_(u) {
+  var holds = T('Holdings').filter(function (h) { return h.userId === u.id; });
+  var orders = T('Orders').all();
+  var res = reserved_(u.id, orders);
+  var quotes = getQuotes(holds.map(function (h) { return h.symbol; }));
+  var marketValue = 0, cost = 0, todayPnl = 0;
+  var positions = holds.map(function (h) {
+    var q = quotes[h.symbol] || {};
+    var shares = num_(h.shares), price = num_(q.price), c = num_(h.cost);
+    var value = Math.round(price * shares);
+    // 未實現損益要扣掉賣出時的手續費與證交稅，跟券商 App 顯示一致
+    var sellCost = price ? calcFee_(value, shares) + calcTax_(value, h.symbol) : 0;
+    var pnl = price ? value - sellCost - c : 0;
+    marketValue += value; cost += c;
+    return {
+      symbol: h.symbol, name: h.name || q.name || '', shares: shares, cost: c, avgCost: shares ? Math.round(c / shares * 100) / 100 : 0,
+      price: price, change: q.change || 0, changePct: q.changePct || 0, value: value, pnl: pnl,
+      pnlPct: c ? Math.round(pnl / c * 10000) / 100 : 0, reservedShares: res.shares[h.symbol] || 0
+    };
+  });
+  positions.sort(function (a, b) { return b.value - a.value; });
+  todayPnl = todayPnl_(u.id, holds, orders, quotes);
+  var realized = 0;
+  orders.forEach(function (o) { if (o.userId === u.id && o.status === 'FILLED' && o.side === 'SELL') realized += num_(o.pnl); });
+  var cash = num_(u.cash);
+  var equity = cash + marketValue;
+  var initial = conf('INITIAL_CASH');
+  return {
+    user: publicUser_(u), cash: cash, availableCash: Math.max(cash - res.cash, 0), reservedCash: res.cash,
+    marketValue: marketValue, cost: cost, equity: equity, unrealized: positions.reduce(function (s, p) { return s + p.pnl; }, 0),
+    realized: realized, todayPnl: todayPnl, roi: Math.round((equity - initial) / initial * 10000) / 100, initialCash: initial,
+    positions: positions, pendingCount: orders.filter(function (o) { return o.userId === u.id && o.status === 'PENDING'; }).length
+  };
+}
+
+/**
+ * 今日損益（不含手續費）：
+ * 開盤前就有的股票用昨收當基準，今天買的用買進均價當基準；今天賣出時先賣掉開盤前的部位。
+ */
+function todayPnl_(userId, holds, orders, quotes) {
+  var today = tpeDate_();
+  var startOfDay = Date.parse(today.slice(0, 4) + '-' + today.slice(4, 6) + '-' + today.slice(6, 8) + 'T00:00:00+08:00');
+  var agg = {};
+  var get = function (sym) { return agg[sym] || (agg[sym] = { held: 0, bq: 0, bv: 0, sq: 0, sv: 0 }); };
+  holds.forEach(function (h) { get(h.symbol).held = num_(h.shares); });
+  orders.forEach(function (o) {
+    if (o.userId !== userId || o.status !== 'FILLED' || num_(o.filledAt) < startOfDay) return;
+    var a = get(o.symbol), sh = num_(o.shares), fp = num_(o.fillPrice);
+    if (o.side === 'BUY') { a.bq += sh; a.bv += sh * fp; } else { a.sq += sh; a.sv += sh * fp; }
+  });
+  var pnl = 0;
+  Object.keys(agg).forEach(function (sym) {
+    var a = agg[sym];
+    var q = quotes[sym] || getQuotes([sym])[sym] || {};
+    var price = num_(q.price), prev = num_(q.prevClose) || price;
+    var atOpen = Math.max(a.held - a.bq + a.sq, 0);
+    var soldOpen = Math.min(a.sq, atOpen), soldToday = a.sq - soldOpen;
+    var avgSell = a.sq ? a.sv / a.sq : 0, avgBuy = a.bq ? a.bv / a.bq : 0;
+    pnl += (price - prev) * (atOpen - soldOpen) + (avgSell - prev) * soldOpen;
+    pnl += (price - avgBuy) * (a.bq - soldToday) + (avgSell - avgBuy) * soldToday;
+  });
+  return Math.round(pnl);
+}
+
+function listOrders_(u, p) {
+  var filter = String(p.filter || 'all');
+  var list = T('Orders').filter(function (o) {
+    if (o.userId !== u.id) return false;
+    if (filter === 'pending') return o.status === 'PENDING';
+    if (filter === 'filled') return o.status === 'FILLED';
+    return true;
+  });
+  list.sort(function (a, b) { return num_(b.createdAt) - num_(a.createdAt); });
+  return list.slice(0, Math.min(num_(p.limit) || 100, 300)).map(publicOrder_);
+}
+
+/* ---------- 自選股 ---------- */
+
+function watchSymbols_(userId) {
+  return T('Watchlist').filter(function (w) { return w.userId === userId; })
+    .sort(function (a, b) { return num_(a.addedAt) - num_(b.addedAt); })
+    .map(function (w) { return w.symbol; });
+}
+
+function watchAdd_(u, symbol) {
+  if (!/^[0-9A-Z]{4,6}$/.test(symbol)) fail_('代號格式錯誤');
+  withLock_(function () {
+    var wl = T('Watchlist');
+    if (!wl.find(function (w) { return w.userId === u.id && w.symbol === symbol; })) {
+      if (wl.filter(function (w) { return w.userId === u.id; }).length >= 50) fail_('自選股最多 50 檔');
+      wl.insert({ userId: u.id, symbol: symbol, addedAt: Date.now() });
+    }
+  });
+  return watchSymbols_(u.id);
+}
+
+function watchRemove_(u, symbol) {
+  withLock_(function () {
+    var wl = T('Watchlist');
+    wl.removeAll(wl.filter(function (w) { return w.userId === u.id && w.symbol === symbol; }));
+  });
+  return watchSymbols_(u.id);
+}
+
+/* ---------- 排行榜 & 資產走勢 ---------- */
+
+function leaderboard_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('leaderboard');
+  if (hit) return JSON.parse(hit);
+  var users = T('Users').all();
+  var holds = T('Holdings').all();
+  var quotes = getQuotes(holds.map(function (h) { return h.symbol; }));
+  var initial = conf('INITIAL_CASH');
+  var rows = users.map(function (u) {
+    var mv = 0;
+    holds.forEach(function (h) { if (h.userId === u.id) mv += Math.round(num_((quotes[h.symbol] || {}).price) * num_(h.shares)); });
+    var equity = num_(u.cash) + mv;
+    return { displayName: u.displayName || u.username, equity: equity, roi: Math.round((equity - initial) / initial * 10000) / 100, resets: num_(u.resets) };
+  });
+  rows.sort(function (a, b) { return b.equity - a.equity; });
+  rows = rows.slice(0, 100).map(function (r, i) { r.rank = i + 1; return r; });
+  var out = { rows: rows, updatedAt: Date.now(), total: users.length };
+  cache.put('leaderboard', JSON.stringify(out), 60);
+  return out;
+}
+
+function equityHistory_(u) {
+  var list = T('Equity').filter(function (e) { return e.userId === u.id; })
+    .sort(function (a, b) { return a.date < b.date ? -1 : 1; })
+    .map(function (e) { return [e.date, num_(e.equity)]; });
+  var acc = account_(u);
+  var today = tpeDate_();
+  if (!list.length || list[list.length - 1][0] !== today) list.push([today, acc.equity]);
+  else list[list.length - 1][1] = acc.equity;
+  return list.slice(-180);
+}
+
+/** 收盤後幫每個人記錄當天總資產 */
+function snapshotEquity() {
+  var today = tpeDate_();
+  var users = T('Users').all();
+  var holds = T('Holdings').all();
+  var quotes = getQuotes(holds.map(function (h) { return h.symbol; }));
+  withLock_(function () {
+    var eq = T('Equity');
+    eq.removeAll(eq.filter(function (e) { return e.date === today; }));
+    users.forEach(function (u) {
+      var mv = 0;
+      holds.forEach(function (h) { if (h.userId === u.id) mv += Math.round(num_((quotes[h.symbol] || {}).price) * num_(h.shares)); });
+      eq.insert({ date: today, userId: u.id, equity: num_(u.cash) + mv });
+    });
+  });
+}

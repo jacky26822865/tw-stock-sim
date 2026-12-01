@@ -1,0 +1,36 @@
+name: 推送後端到 Apps Script（選用）
+
+# 需要先設定：
+#   Secrets：CLASPRC_JSON（本機 clasp login 後 ~/.clasprc.json 的內容）
+#   Variables：SCRIPT_ID（Apps Script 指令碼 ID）、DEPLOYMENT_ID（網頁應用程式的部署 ID，選填）
+on:
+  push:
+    branches: [main]
+    paths: ['gas/**']
+  workflow_dispatch:
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    if: ${{ vars.SCRIPT_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 測試
+        run: npm test
+      - name: 安裝 clasp
+        run: npm install -g @google/clasp@2.4.2
+      - name: 寫入憑證與專案設定
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          SCRIPT_ID: ${{ vars.SCRIPT_ID }}
+        run: |
+          echo "$CLASPRC_JSON" > ~/.clasprc.json
+          printf '{"scriptId":"%s","rootDir":"gas"}' "$SCRIPT_ID" > .clasp.json
+      - name: clasp push
+        run: clasp push --force
+      - name: 更新網頁應用程式部署（網址不變）
+        if: ${{ vars.DEPLOYMENT_ID != '' }}
+        run: clasp deploy --deploymentId "${{ vars.DEPLOYMENT_ID }}" --description "GitHub ${GITHUB_SHA::7}"
