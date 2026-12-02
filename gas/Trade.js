@@ -203,6 +203,10 @@ function placeOrder(user, req) {
   if (!quote) fail_('查無此股票：' + symbol);
   var v = validateOrder_(req, quote);
   var status = marketStatus();
+  // 委託條件：ROD 當日有效（預設）；IOC / FOK 沒有立刻成交就取消（模擬時一次全部成交，所以兩者效果一樣）
+  var tif = String(req.tif || 'ROD').toUpperCase();
+  if (['ROD', 'IOC', 'FOK'].indexOf(tif) < 0) fail_('委託條件只能是 ROD、IOC 或 FOK');
+  if (tif !== 'ROD' && !status.open) fail_(tif + ' 只能在交易時間使用（收盤後請用 ROD 預約）');
 
   return withLock_(function () {
     var users = T('Users'), orders = T('Orders'), holdings = T('Holdings');
@@ -236,6 +240,10 @@ function placeOrder(user, req) {
     if (status.open) {
       var px = matchPrice_(order, quote);
       if (px) settle_(order, px, users, holdings, orders);
+    }
+    if (tif !== 'ROD') {
+      order.note = (order.note ? order.note + '；' : '') + tif;
+      if (order.status === 'PENDING') { order.status = 'CANCELLED'; order.note += ' 沒有立即成交，已自動取消'; }
     }
     if (order.status === 'PENDING' && order.type === 'MARKET' && isOpening_(order)) {
       order.note = (order.note ? order.note + '；' : '') + '預留 ' + order.limitPrice + ' 元/股';

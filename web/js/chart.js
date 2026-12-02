@@ -3,8 +3,13 @@
   'use strict';
   var C = {
     up: '#f6465d', down: '#0ecb81', flat: '#c9ced6', grid: 'rgba(255,255,255,0.06)', axis: '#7d8694',
-    ma5: '#f5a623', ma20: '#4da3ff', ma60: '#c77dff', cross: 'rgba(255,255,255,0.45)', bg: '#0f1217'
+    ma5: '#f5a623', ma20: '#4da3ff', ma60: '#c77dff', cross: 'rgba(255,255,255,0.45)', bg: '#0f1217',
+    base: 'rgba(255,255,255,0.18)', base2: 'rgba(255,255,255,0.35)', tipBg: '#2b313c', tipFg: '#fff'
   };
+  var DARK = Object.assign({}, C);
+  var LIGHT = { up: '#e0283f', down: '#0a9f63', flat: '#4a5260', grid: 'rgba(0,0,0,0.07)', axis: '#7a828f', cross: 'rgba(0,0,0,0.4)', bg: '#ffffff',
+    base: 'rgba(0,0,0,0.22)', base2: 'rgba(0,0,0,0.35)', tipBg: '#14171c', tipFg: '#fff' };
+  function setTheme(light) { Object.assign(C, DARK, light ? LIGHT : {}); }
 
   function setup(canvas) {
     var dpr = window.devicePixelRatio || 1;
@@ -171,8 +176,8 @@
       ctx.strokeStyle = C.cross; ctx.setLineDash([3, 3]);
       ctx.beginPath(); ctx.moveTo(hx, top); ctx.lineTo(hx, volTop + volH); ctx.moveTo(left, hy); ctx.lineTo(w - right, hy); ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = '#2b313c'; ctx.fillRect(w - right, hy - 8, right, 16);
-      ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = C.tipBg; ctx.fillRect(w - right, hy - 8, right, 16);
+      ctx.fillStyle = C.tipFg; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillText(fmt(hb[4]), w - right + 4, hy);
     }
     if (this.opts.onHover) {
@@ -196,7 +201,7 @@
     var y = function (v) { return 6 + (hi - v) / (hi - lo) * (h - 12); };
     var last = vals[vals.length - 1];
     var col = last >= baseline ? C.up : C.down;
-    ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = C.base; ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.moveTo(0, Math.round(y(baseline)) + 0.5); ctx.lineTo(w, Math.round(y(baseline)) + 0.5); ctx.stroke();
     ctx.setLineDash([]);
     var grad = ctx.createLinearGradient(0, 0, 0, h);
@@ -241,7 +246,7 @@
     [hi, prev + span / 2, prev, prev - span / 2, lo].forEach(function (v, i) {
       var yy = Math.round(y(v)) + 0.5;
       ctx.strokeStyle = C.grid; ctx.setLineDash(i === 2 ? [4, 4] : []);
-      if (i === 2) ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      if (i === 2) ctx.strokeStyle = C.base2;
       ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(w - right, yy); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = v > prev + 1e-9 ? C.up : v < prev - 1e-9 ? C.down : C.axis;
@@ -280,5 +285,5 @@
     ctx.globalAlpha = 1;
   }
 
-  window.Charts = { Candle: Candle, drawLine: drawLine, drawIntraday: drawIntraday, colors: C };
+  window.Charts = { Candle: Candle, drawLine: drawLine, drawIntraday: drawIntraday, colors: C, setTheme: setTheme };
 })();

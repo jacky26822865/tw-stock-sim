@@ -2,13 +2,13 @@
 
 // ⚠️ 新欄位一律加在陣列最後面：舊試算表會自動在右邊補上欄位，資料不會錯位
 var SCHEMA = {
-  Users: ['id', 'username', 'displayName', 'passHash', 'salt', 'token', 'tokenAt', 'cash', 'createdAt', 'lastLogin', 'resets', 'email'],
+  Users: ['id', 'username', 'displayName', 'passHash', 'salt', 'token', 'tokenAt', 'cash', 'createdAt', 'lastLogin', 'resets', 'email', 'prefs'],
   Holdings: ['userId', 'symbol', 'name', 'shares', 'cost', 'updatedAt', 'kind', 'loan', 'collateral', 'openedAt'],
   Orders: ['id', 'userId', 'symbol', 'name', 'side', 'type', 'limitPrice', 'shares', 'status', 'tradeDate',
     'fillPrice', 'amount', 'fee', 'tax', 'pnl', 'createdAt', 'filledAt', 'note', 'memo', 'credit', 'interest'],
   Quotes: ['symbol', 'market', 'name', 'price', 'prevClose', 'open', 'high', 'low', 'volume', 'bids', 'asks', 'date', 'time', 'updatedAt'],
   Stocks: ['symbol', 'name', 'market', 'close', 'date', 'industry', 'pe', 'yield', 'pb'],
-  Watchlist: ['userId', 'symbol', 'addedAt'],
+  Watchlist: ['userId', 'symbol', 'addedAt', 'grp', 'pos'],
   Equity: ['date', 'userId', 'equity'],
   Alerts: ['id', 'userId', 'symbol', 'name', 'cond', 'price', 'status', 'createdAt', 'triggeredAt', 'seen'],
   Contests: ['id', 'code', 'name', 'ownerId', 'startDate', 'endDate', 'createdAt'],
@@ -18,7 +18,7 @@ var SCHEMA = {
 /** 這些欄位一律當文字存（避免 0050 被試算表變成 50） */
 var TEXT_COLS = { id: 1, userId: 1, symbol: 1, username: 1, displayName: 1, tradeDate: 1, date: 1, time: 1, name: 1, token: 1, salt: 1,
   passHash: 1, bids: 1, asks: 1, note: 1, memo: 1, credit: 1, kind: 1, industry: 1, email: 1, code: 1, cond: 1, status: 1,
-  ownerId: 1, contestId: 1, startDate: 1, endDate: 1, side: 1, type: 1, market: 1 };
+  ownerId: 1, contestId: 1, startDate: 1, endDate: 1, side: 1, type: 1, market: 1, prefs: 1 };
 
 var ss_ = null;
 function ss() {

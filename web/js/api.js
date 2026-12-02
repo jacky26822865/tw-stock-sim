@@ -24,9 +24,13 @@
 
   function initDemo() {
     return loadScript('js/gas-sim.js').then(function () {
+      var saver = debounce(function (store) { try { localStorage.setItem(DEMO_KEY, JSON.stringify(store)); } catch (e) { /* 滿了就算了 */ } }, 200);
+      // 關閉或重新整理頁面前，把還沒寫進去的示範資料存好
+      window.addEventListener('pagehide', saver.flush);
+      document.addEventListener('visibilitychange', function () { if (document.hidden) saver.flush(); });
       var env = window.GasSim.createEnv({
         load: function () { try { return JSON.parse(localStorage.getItem(DEMO_KEY)); } catch (e) { return null; } },
-        save: debounce(function (store) { try { localStorage.setItem(DEMO_KEY, JSON.stringify(store)); } catch (e) { /* 滿了就算了 */ } }, 200)
+        save: saver
       });
       env._store.props.ALWAYS_OPEN = 'true';
       env._seedIntraday();
@@ -67,8 +71,10 @@
   }
 
   function debounce(fn, ms) {
-    var t = null, lastArg;
-    return function (a) { lastArg = a; clearTimeout(t); t = setTimeout(function () { fn(lastArg); }, ms); };
+    var t = null, lastArg, pending = false;
+    var d = function (a) { lastArg = a; pending = true; clearTimeout(t); t = setTimeout(d.flush, ms); };
+    d.flush = function () { clearTimeout(t); if (pending) { pending = false; fn(lastArg); } };
+    return d;
   }
 
   function call(action, payload) {

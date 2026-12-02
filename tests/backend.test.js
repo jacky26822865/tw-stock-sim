@@ -69,6 +69,56 @@ test('自選股保留 0050 這種代號（不會變成 50）', () => {
   assert.ok(!wl2.includes('0050'));
 });
 
+test('自選股群組：新增群組、排序、移動、刪除，個人設定', () => {
+  const { ok, call } = boot({ ALWAYS_OPEN: 'true' });
+  const { token } = ok({ action: 'register', username: 'gina', password: 'secret1' });
+  let home = ok({ action: 'home', token });
+  assert.strictEqual(home.groups.length, 1);
+  assert.strictEqual(home.groups[0].name, '自選1');
+  assert.deepStrictEqual(home.groups[0].symbols, home.watchlist);
+  const first = home.groups[0].symbols.slice();
+  // 反過來排、移兩檔到新群組
+  const g0 = first.slice(2).reverse();
+  let groups = ok({ action: 'watchSave', token, groups: [{ name: '權值股', symbols: g0 }, { name: 'ETF', symbols: [first[0], first[1], '00878', '00878'] }] });
+  assert.strictEqual(groups.length, 2);
+  assert.deepStrictEqual(groups[0].symbols, g0);
+  assert.deepStrictEqual(groups[1].symbols, [first[0], first[1], '00878'].filter((s, i, a) => a.indexOf(s) === i));
+  home = ok({ action: 'home', token });
+  assert.strictEqual(home.groups[1].name, 'ETF');
+  assert.ok(home.watchlist.includes(first[0]));
+  // 刪除一檔、刪除群組
+  groups = ok({ action: 'watchSave', token, groups: [{ name: '權值股', symbols: g0.slice(1) }] });
+  assert.strictEqual(groups.length, 1);
+  assert.ok(!ok({ action: 'home', token }).watchlist.includes(g0[0]));
+  // 舊版 API 還能用
+  assert.ok(ok({ action: 'watchAdd', token, symbol: '6488' }).includes('6488'));
+  assert.ok(ok({ action: 'home', token }).groups[0].symbols.includes('6488'));
+  // 限制
+  assert.ok(!call({ action: 'watchSave', token, groups: [] }).ok);
+  assert.ok(!call({ action: 'watchSave', token, groups: Array(11).fill({ name: 'x', symbols: [] }) }).ok);
+  // 個人設定
+  const p = ok({ action: 'prefs', token, prefs: { trade: { layout: 'ladder', confirm: false }, theme: 'light', hack: 1 } });
+  assert.strictEqual(p.trade.layout, 'ladder');
+  assert.strictEqual(p.hack, undefined);
+  const me = ok({ action: 'me', token });
+  assert.strictEqual(me.user.prefs.theme, 'light');
+  assert.deepStrictEqual(me.user.prefs.groups, ['權值股']);
+});
+
+test('委託條件 IOC / FOK：沒有立刻成交就取消', () => {
+  const { ok, call } = boot({ ALWAYS_OPEN: 'true' });
+  const { token } = ok({ action: 'register', username: 'ivan', password: 'secret1' });
+  const q = ok({ action: 'quotes', symbols: '2882' })['2882'];
+  const ioc = ok({ action: 'order', token, symbol: '2882', side: 'BUY', type: 'LIMIT', price: q.limitDown, shares: 1000, tif: 'IOC' });
+  assert.strictEqual(ioc.status, 'CANCELLED');
+  assert.match(ioc.note, /IOC/);
+  const me = ok({ action: 'me', token });
+  assert.strictEqual(me.reservedCash, 0);
+  const fok = ok({ action: 'order', token, symbol: '2882', side: 'BUY', type: 'MARKET', shares: 1000, tif: 'FOK' });
+  assert.strictEqual(fok.status, 'FILLED');
+  assert.ok(!call({ action: 'order', token, symbol: '2882', side: 'BUY', type: 'MARKET', shares: 1000, tif: 'XYZ' }).ok);
+});
+
 test('市價買進 → 部分賣出 → 損益與現金一致', () => {
   const { ok, call } = boot({ ALWAYS_OPEN: 'true' });
   const { token } = ok({ action: 'register', username: 'carl', password: 'secret1' });
@@ -229,8 +279,9 @@ test('舊版試算表自動補上新欄位，舊資料照常讀寫', () => {
   for (const f of GAS_FILES) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'gas', f), 'utf8'), ctx, { filename: f });
   const r = JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ action: 'register', username: 'old', password: 'secret1' }) } }).getContent());
   assert.ok(r.ok, r.error);
-  assert.strictEqual(env._store.sheets.Users[0].length, 12);
+  assert.strictEqual(env._store.sheets.Users[0].length, 13);
   assert.strictEqual(env._store.sheets.Users[0][11], 'email');
+  assert.strictEqual(env._store.sheets.Users[0][12], 'prefs');
 });
 
 test('現股當沖：證交稅減半', () => {

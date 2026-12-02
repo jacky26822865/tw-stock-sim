@@ -93,6 +93,88 @@
   /** 資料沒變就不要重畫，避免輪詢時畫面閃動、展開的項目被收起 */
   function same(a, b) { try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; } }
 
+  /* ================= 個人設定：下單版面、主題 ================= */
+  var PREF_DEFAULT = { layout: 'pro', book: true, est: true, memo: true, notes: true, bookLeft: false, confirm: true };
+  function mergePrefs(p) {
+    p = p || {};
+    var tr = Object.assign({}, PREF_DEFAULT, p.trade || {});
+    if (['pro', 'simple', 'ladder', 'classic'].indexOf(tr.layout) < 0) tr.layout = 'pro';
+    return { theme: p.theme === 'light' ? 'light' : 'dark', wcol: ['pct', 'vol', 'amp'].indexOf(p.wcol) >= 0 ? p.wcol : 'pct', trade: tr };
+  }
+  S.prefs = (function () { try { return mergePrefs(JSON.parse(localStorage.getItem('twsim-prefs'))); } catch (e) { return mergePrefs(); } })();
+  var prefTimer = null, prefAt = 0;
+  function setPrefs(patch) {
+    var next = Object.assign({}, S.prefs, patch);
+    if (patch.trade) next.trade = Object.assign({}, S.prefs.trade, patch.trade);
+    S.prefs = mergePrefs(next);
+    prefAt = Date.now();
+    try { localStorage.setItem('twsim-prefs', JSON.stringify(S.prefs)); } catch (e) {}
+    applyTheme();
+    clearTimeout(prefTimer);
+    prefTimer = setTimeout(function () {
+      if (S.token && !S.oldBackend) api('prefs', { prefs: S.prefs }).catch(function () {});
+    }, 800);
+  }
+  /** 換裝置登入時，套用存在後端的設定（剛改過的話以這台為準） */
+  function applyServerPrefs(p) {
+    if (!p || !(p.trade || p.theme || p.wcol) || Date.now() - prefAt < 15000) return;
+    var m = mergePrefs(p);
+    if (same(m, S.prefs)) return;
+    S.prefs = m;
+    try { localStorage.setItem('twsim-prefs', JSON.stringify(m)); } catch (e) {}
+    applyTheme();
+  }
+  function applyTheme() {
+    var light = S.prefs.theme === 'light';
+    document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+    var mc = document.querySelector('meta[name=theme-color]');
+    if (mc) mc.setAttribute('content', light ? '#ffffff' : '#0a0c10');
+    if (window.Charts && Charts.setTheme) Charts.setTheme(light);
+  }
+  applyTheme();
+
+  /** 經典版的「取價」：一鍵帶入漲停、賣一、成交、買一、跌停 */
+  function openPricePick() {
+    var q = S.quotes[S.trade.symbol];
+    if (!q) return;
+    var list = [['漲停', q.limitUp], ['賣一', (q.asks[0] || [])[0]], ['成交價', q.price], ['買一', (q.bids[0] || [])[0]], ['跌停', q.limitDown], ['昨收', q.prevClose]];
+    sheet('<h3>取價</h3>' + list.filter(function (x) { return x[1]; }).map(function (x) {
+      return '<button class="menu-item" style="width:100%" data-pp="' + x[1] + '"><span>' + x[0] + '</span><b class="num ' + cls(x[1] - q.prevClose) + '">' + fp(x[1]) + '</b></button>';
+    }).join(''));
+  }
+
+  function openTradeSettings() {
+    function body() {
+      var P = S.prefs.trade;
+      var lays = [['pro', '標準版', '五檔、試算、日記都在同一頁'], ['classic', '經典版', '券商 App 常見的表格式，按鈕大'], ['simple', '簡易版', '只留買賣必要欄位，最好上手'], ['ladder', '閃電下單', '價格階梯，點哪格就用哪個價']];
+      var tg = function (k, label) { return '<button class="menu-item tgl ' + (P[k] ? 'on' : '') + '" style="width:100%" data-tp="' + k + '"><span>' + label + '</span><span class="sw"></span></button>'; };
+      return '<h3>下單版面</h3><div class="lay-cards">' + lays.map(function (l) {
+        return '<button class="lay-card ' + (P.layout === l[0] ? 'on' : '') + '" data-tl="' + l[0] + '"><div class="pv pv-' + l[0] + '"><i></i><i></i><i></i><i></i><i></i></div><b>' + l[1] + '</b><small>' + l[2] + '</small></button>';
+      }).join('') + '</div>' +
+        (P.layout === 'pro' ? '<div class="set-h">顯示區塊</div>' + tg('book', '五檔報價') + tg('est', '費用試算') + tg('memo', '交易日記') + tg('notes', '新手說明') +
+          (P.book ? '<div class="menu-item"><span>五檔位置</span><span class="seg mini"><button class="' + (!P.bookLeft ? 'on' : '') + '" data-tbl="0">右邊</button><button class="' + (P.bookLeft ? 'on' : '') + '" data-tbl="1">左邊</button></span></div>' : '') : '') +
+        (P.layout === 'simple' ? '<div class="set-h">顯示區塊</div>' + tg('memo', '交易日記') : '') +
+        '<div class="set-h">下單</div>' + tg('confirm', '送出前再確認一次') +
+        '<div class="set-h">介面主題</div><div class="theme-row">' +
+        '<button class="theme-card t-dark ' + (S.prefs.theme === 'dark' ? 'on' : '') + '" data-th="dark"><i></i>深色</button>' +
+        '<button class="theme-card t-light ' + (S.prefs.theme === 'light' ? 'on' : '') + '" data-th="light"><i></i>淺色</button></div>' +
+        '<button class="btn primary block" data-act="close-sheet" style="margin-top:14px">完成</button>';
+    }
+    var el = sheet(body());
+    el.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-tl],[data-tp],[data-tbl],[data-th]');
+      if (!b) return;
+      if (b.dataset.tl) setPrefs({ trade: { layout: b.dataset.tl } });
+      else if (b.dataset.tp) { var o = {}; o[b.dataset.tp] = !S.prefs.trade[b.dataset.tp]; setPrefs({ trade: o }); }
+      else if (b.dataset.tbl) setPrefs({ trade: { bookLeft: b.dataset.tbl === '1' } });
+      else setPrefs({ theme: b.dataset.th });
+      var sh = el.querySelector('.sheet'), st = sh.scrollTop;
+      sh.innerHTML = '<div class="grab"></div>' + body();
+      sh.scrollTop = st;
+      if (S.view === Trade) Trade.render(); else if (S.view && S.view.render) S.view.render();
+    });
+  }
+
   /* ================= 版面 ================= */
   function marketPill() {
     if (Api.demo) return '<span class="pill demo"><span class="dot" style="background:var(--accent)"></span>示範模式</span>';
@@ -115,7 +197,7 @@
   function topbar(opts) {
     var left = opts.back ? '<button class="icon-btn" data-act="back" aria-label="返回">' + icon('i-back') + '</button>' : '';
     return '<header class="topbar"><div class="topbar-row">' + left +
-      '<h1>' + opts.title + '</h1>' + marketPill() +
+      '<h1>' + opts.title + '</h1>' + marketPill() + (opts.extra || '') +
       '<button class="icon-btn" data-act="search" aria-label="搜尋">' + icon('i-search') + '</button>' +
       (opts.back ? '' : '<button class="icon-btn" data-act="menu" aria-label="帳戶">' + icon('i-user') + '</button>') +
       '</div>' + (opts.strip ? indexStrip() : '') + '</header>';
@@ -210,16 +292,26 @@
   function logout(silent) {
     if (S.token && !silent) api('logout').catch(function () {});
     S.token = ''; S.account = null; S.user = null;
-    cclear(); S.watchlist = []; S.missions = null; prefetched = false;
+    cclear(); S.watchlist = []; S.groups = null; S.missions = null; prefetched = false;
     localStorage.removeItem('twsim-token');
     if (silent) toast('請重新登入', 'err');
     renderAuth('login');
   }
 
   /* ================= 共用資料 ================= */
-  function applyHome(d) {
+  /** ver：發出請求時的群組版本；這段期間本機改過群組的話，就不要用伺服器的舊資料蓋掉 */
+  function applyHome(d, ver) {
+    var fresh = !S.groupSaving && (ver === undefined ? !S.groups : ver === (S.groupVer || 0));
     S.account = d.account; S.user = d.account.user;
-    S.watchlist = d.watchlist;
+    if (d.groups) {
+      S.hasGroups = true;
+      if (fresh) { S.groups = d.groups; syncWatchlist(); }
+    } else {
+      S.hasGroups = false;
+      S.legacyList = d.watchlist.slice();
+      if (fresh) { S.groups = [{ name: '自選', symbols: d.watchlist.slice() }]; S.watchlist = d.watchlist; }
+    }
+    applyServerPrefs(S.user && S.user.prefs);
     Object.assign(S.quotes, d.quotes);
     S.market = d.market;
     if (d.alerts && d.alerts.length) {
@@ -243,48 +335,130 @@
   }
 
   /* ================= 自選 ================= */
+  // 自選股分成多個群組（像看盤 App 的「自選1、自選2…」），左右滑切換；長按一檔可以拖曳排序，放開跳出選單（刪除、移到其他群組…）
+  function groups() {
+    if (!S.groups || !S.groups.length) S.groups = [{ name: '自選1', symbols: S.watchlist.slice() }];
+    return S.groups;
+  }
+  function syncWatchlist() {
+    var seen = {};
+    S.watchlist = [];
+    groups().forEach(function (g) { g.symbols.forEach(function (s) { if (!seen[s]) { seen[s] = 1; S.watchlist.push(s); } }); });
+  }
+  function holdSymbols() {
+    var seen = {};
+    return ((S.account && S.account.positions) || []).map(function (p) { return p.symbol; }).filter(function (s) { return seen[s] ? false : (seen[s] = 1); });
+  }
+  function curGroupIdx() {
+    if (S.wg === 'hold') return 'hold';
+    var n = Number(S.wg) || 0;
+    return n < groups().length ? n : 0;
+  }
+  function curSymbols() {
+    var i = curGroupIdx();
+    return i === 'hold' ? holdSymbols() : groups()[i].symbols;
+  }
+  function setGroup(i) {
+    S.wg = i;
+    try { localStorage.setItem('twsim-wg', String(i)); } catch (e) {}
+  }
+  /** 改了群組後：先更新畫面，再存到後端（排隊送出，避免順序錯亂） */
+  var groupChain = Promise.resolve();
+  function saveGroups(msg) {
+    S.groupVer = (S.groupVer || 0) + 1;
+    syncWatchlist();
+    var home = cget('home');
+    if (home) { home.groups = S.groups; home.watchlist = S.watchlist; cset('home', home); }
+    if (S.view === Watch) Watch.renderList();
+    S.groupSaving = (S.groupSaving || 0) + 1;
+    var snapshot = JSON.parse(JSON.stringify(S.groups));
+    groupChain = groupChain.then(function () {
+      if (!S.hasGroups) return legacySave(snapshot);
+      return api('watchSave', { groups: snapshot }).then(function (g) {
+        if (S.groupSaving === 1) { S.groups = g; syncWatchlist(); var h = cget('home'); if (h) { h.groups = g; cset('home', h); } }
+      });
+    }).then(function () { if (msg) toast(msg, 'ok'); }, function (e) { toast(e.message, 'err'); })
+      .then(function () { S.groupSaving--; });
+    return groupChain;
+  }
+  /** 舊版後端只有一個自選清單：只能新增 / 刪除 */
+  function legacySave(snap) {
+    var want = snap[0].symbols, have = S.legacyList || [];
+    var jobs = want.filter(function (s) { return have.indexOf(s) < 0; }).map(function (s) { return ['watchAdd', s]; })
+      .concat(have.filter(function (s) { return want.indexOf(s) < 0; }).map(function (s) { return ['watchRemove', s]; }));
+    return jobs.reduce(function (p, j) { return p.then(function () { return api(j[0], { symbol: j[1] }).then(function (wl) { S.legacyList = wl; }); }); }, Promise.resolve());
+  }
+  function needGroupsBackend() {
+    if (S.hasGroups) return false;
+    toast('多個群組與排序要等管理者更新後端才能用', 'err');
+    return true;
+  }
+
+  function lastCol(q) {
+    var c = cls(q.change);
+    if (S.prefs.wcol === 'vol') return '<div class="num vol-col">' + fvol(q.volume) + '</div>';
+    if (S.prefs.wcol === 'amp') {
+      var amp = q.prevClose && q.high ? (q.high - q.low) / q.prevClose * 100 : 0;
+      return '<div class="num vol-col">' + amp.toFixed(2) + '%</div>';
+    }
+    var limit = q.price && q.limitUp && q.price >= q.limitUp ? 'limit-up' : q.price && q.limitDown && q.price <= q.limitDown ? 'limit-down' : c;
+    return '<div><span class="badge-pct num ' + limit + '">' + fpct(q.changePct) + '</span></div>';
+  }
   function quoteRow(q, sym) {
     if (!q) {
-      return '<div class="qrow" data-go="stock/' + sym + '"><div><div class="nm">' + esc(sym) + '</div><div class="cd">' + esc(sym) + '</div></div>' +
+      return '<div class="qrow" data-sym="' + sym + '" data-go="stock/' + sym + '"><div><div class="nm">' + esc(sym) + '</div><div class="cd">' + esc(sym) + '</div></div>' +
         '<div class="px num muted">--</div><div class="chg num muted">--</div><div><span class="badge-pct flat num">--</span></div></div>';
     }
     var c = cls(q.change);
-    var limit = q.price && q.limitUp && q.price >= q.limitUp ? 'limit-up' : q.price && q.limitDown && q.price <= q.limitDown ? 'limit-down' : c;
     var prev = S.lastPx[q.symbol];
     var flash = prev && prev !== q.price ? (q.price > prev ? 'flash-up' : 'flash-down') : '';
     S.lastPx[q.symbol] = q.price;
-    return '<div class="qrow ' + flash + '" data-go="stock/' + q.symbol + '">' +
+    return '<div class="qrow ' + flash + '" data-sym="' + q.symbol + '" data-go="stock/' + q.symbol + '">' +
       '<div><div class="nm">' + esc(q.name) + '</div><div class="cd"><span class="num">' + q.symbol + '</span>' + (q.market === 'otc' ? '<span class="mk">櫃</span>' : '') + '</div></div>' +
       '<div><div class="px num ' + c + '">' + fp(q.price) + '</div><div class="vol num">' + fvol(q.volume) + ' 張</div></div>' +
       '<div class="chg num ' + c + '">' + arrow(q.change) + ' ' + fc(q.change, q.price) + '</div>' +
-      '<div><span class="badge-pct num ' + limit + '">' + fpct(q.changePct) + '</span></div></div>';
+      lastCol(q) + '</div>';
   }
 
+  var WCOL = { pct: '漲幅', vol: '總量', amp: '振幅' };
   var Watch = {
     enter: function () {
       var old = cget('home');
       if (old && !S.watchlist.length) applyHome(Object.assign({}, old, { alerts: [] }));
       if (!S.missions && cget('missions')) S.missions = cget('missions');
+      if (S.wg === undefined) { var w = null; try { w = localStorage.getItem('twsim-wg'); } catch (e) {} S.wg = w === 'hold' ? 'hold' : Number(w) || 0; }
       this.render(true);
       this.poll().catch(function (e) { toast(e.message, 'err'); }).then(prefetch);
       capi('missions', 'missions').then(function (m) { var ch = !same(m, S.missions); S.missions = m; if (ch && S.view === Watch) Watch.render(); }).catch(function () {});
     },
     poll: function () {
-      var before = cget('home');
+      var before = cget('home'), ver = S.groupVer || 0;
       return capi('home', 'home').then(function (d) {
-        applyHome(d);
-        if (S.view === Watch && !same(before, d)) Watch.render();
+        applyHome(d, ver);
+        if (S.view === Watch && !same(before, d) && !G) Watch.render();
       });
     },
-    render: function (loading) {
-      var rows;
+    tabsHtml: function () {
+      var cur = curGroupIdx();
+      return groups().map(function (g, i) {
+        return '<button class="gtab ' + (cur === i ? 'on' : '') + '" data-wg="' + i + '">' + esc(g.name) + '<small class="num">' + g.symbols.length + '</small></button>';
+      }).join('') + '<button class="gtab ' + (cur === 'hold' ? 'on' : '') + '" data-wg="hold">庫存</button>' +
+        '<button class="gtab add" data-act="group-new" aria-label="新增群組">＋</button>';
+    },
+    listHtml: function (loading) {
+      var syms = curSymbols();
       if (loading && !S.watchlist.length) {
-        rows = Array.apply(null, Array(8)).map(function () { return '<div class="qrow"><div class="skeleton" style="height:30px;width:80%"></div><div></div><div></div><div class="skeleton" style="height:26px;width:70px;margin-left:auto"></div></div>'; }).join('');
-      } else if (!S.watchlist.length) {
-        rows = '<div class="empty"><div class="em">⭐</div>還沒有自選股<br>點右上角的搜尋加入想追蹤的股票<br><button class="btn sm primary" data-act="search">搜尋股票</button></div>';
-      } else {
-        rows = S.watchlist.map(function (s) { return quoteRow(S.quotes[s], s); }).join('');
+        return Array.apply(null, Array(8)).map(function () { return '<div class="qrow"><div class="skeleton" style="height:30px;width:80%"></div><div></div><div></div><div class="skeleton" style="height:26px;width:70px;margin-left:auto"></div></div>'; }).join('');
       }
+      if (!syms.length) {
+        return curGroupIdx() === 'hold'
+          ? '<div class="empty"><div class="em">💼</div>目前沒有庫存<br>買進股票後會自動出現在這裡</div>'
+          : '<div class="empty"><div class="em">⭐</div>這個群組還沒有股票<br><button class="btn sm primary" data-act="search">＋ 加入股票</button></div>';
+      }
+      return syms.map(function (s) { return quoteRow(S.quotes[s], s); }).join('') +
+        '<div class="wtip">左右滑動切換群組・長按可拖曳排序、刪除、移到其他群組</div>';
+    },
+    render: function (loading) {
       var acc = S.account;
       var summary = acc ? '<div class="banner" data-go="portfolio" style="background:var(--surface);color:var(--text-2);justify-content:space-between">' +
         '<span>總資產 <b class="num" style="color:var(--text)">' + fm(acc.equity) + '</b></span>' +
@@ -293,12 +467,251 @@
       var upgrade = S.oldBackend ? '<div class="banner warn">⚙️ 網站已更新，但後端（Apps Script）還是舊版，部分新功能暫時不能用。請管理者照架設教學「從舊版更新」更新後端。</div>' : '';
       var mission = S.missions && S.missions.done < S.missions.total
         ? '<div class="banner" data-go="missions">🎯 新手任務 <b class="num">' + S.missions.done + '/' + S.missions.total + '</b>　完成任務學會投資基本功 ›</div>' : '';
-      layout('watch', upgrade + summary + mission + '<div class="section-h"><span>自選股 ' + (S.watchlist.length ? '<span class="muted">(' + S.watchlist.length + ')</span>' : '') + '</span><button class="act" data-act="search">＋ 新增</button></div>' +
-        '<div class="qhead" style="top:auto;position:static"><span>名稱</span><span>成交</span><span>漲跌</span><span>漲幅</span></div>' + rows +
+      layout('watch', upgrade + summary + mission +
+        '<div class="wsticky" id="wsticky"><div class="gtabs" id="gtabs">' + this.tabsHtml() + '</div>' +
+        '<div class="qhead"><span>名稱</span><span>成交</span><span>漲跌</span><span class="wcol" data-act="wcol">' + WCOL[S.prefs.wcol] + ' ⇅</span></div></div>' +
+        '<div class="wlist" id="wlist">' + this.listHtml(loading) + '</div>' +
         (S.market && S.market.status && !S.market.status.open && !Api.demo ? '<div class="note">目前' + esc(S.market.status.reason) + '，顯示的是最後成交價。收盤時下的單會變成預約單，下一個交易日開盤後撮合。</div>' : ''),
         topbar({ title: '模擬股市', strip: true }));
+      this.stick();
+    },
+    /** 只更新群組分頁與清單（切換群組、排序時用，不整頁重畫） */
+    renderList: function (dir) {
+      var tabs = document.getElementById('gtabs'), list = document.getElementById('wlist');
+      if (!tabs || !list) return this.render();
+      tabs.innerHTML = this.tabsHtml();
+      list.innerHTML = this.listHtml();
+      if (dir) { list.classList.remove('slide-l', 'slide-r'); void list.offsetWidth; list.classList.add(dir > 0 ? 'slide-l' : 'slide-r'); }
+      var on = tabs.querySelector('.gtab.on');
+      if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'center' });
+    },
+    stick: function () {
+      var top = document.querySelector('.topbar'), st = document.getElementById('wsticky');
+      if (top && st) st.style.top = top.offsetHeight + 'px';
+    },
+    switchBy: function (dir) {
+      var n = groups().length, cur = curGroupIdx();
+      var order = groups().map(function (g, i) { return i; }).concat(['hold']);
+      var pos = order.indexOf(cur) + dir;
+      if (pos < 0 || pos >= order.length) return false;
+      setGroup(order[pos]);
+      this.renderList(dir);
+      return n;
     }
   };
+
+  /* ---------- 手勢：左右滑切換群組、長按拖曳排序 ---------- */
+  var G = null;
+  function gPoint(e) { var p = e.touches ? e.touches[0] || e.changedTouches[0] : e; return { x: p.clientX, y: p.clientY }; }
+  function gStart(e) {
+    if (S.view !== Watch || (e.touches && e.touches.length > 1)) return;
+    if (e.type === 'mousedown' && e.button !== 0) return;
+    var row = e.target.closest('#wlist .qrow[data-sym]');
+    var tab = e.target.closest('.gtab[data-wg]');
+    if (!row && !tab && !e.target.closest('#wlist')) return;
+    var p = gPoint(e);
+    G = { x0: p.x, y0: p.y, x: p.x, y: p.y, sy0: window.scrollY, row: row, tab: tab, mode: null, mouse: e.type === 'mousedown' };
+    if (row || (tab && tab.dataset.wg !== 'hold')) G.timer = setTimeout(gLong, 450);
+  }
+  function gMove(e) {
+    if (!G) return;
+    var p = gPoint(e);
+    G.x = p.x; G.y = p.y;
+    var dx = G.x - G.x0, dy = G.y - G.y0;
+    if (G.mode === 'drag') { e.preventDefault(); dragMove(); return; }
+    if (!G.mode && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      clearTimeout(G.timer);
+      G.mode = !G.tab && Math.abs(dx) > Math.abs(dy) * 1.4 ? 'swipe' : 'scroll';
+    }
+    if (G.mode === 'swipe') {
+      if (e.cancelable) e.preventDefault();
+      var l = document.getElementById('wlist');
+      if (l) { l.style.transition = 'none'; l.style.transform = 'translateX(' + Math.round(dx * 0.5) + 'px)'; l.style.opacity = String(1 - Math.min(Math.abs(dx) / 600, 0.4)); }
+    }
+  }
+  function gEnd() {
+    if (!G) return;
+    clearTimeout(G.timer);
+    var g = G;
+    if (g.mode === 'swipe') {
+      var l = document.getElementById('wlist');
+      if (l) { l.style.transition = ''; l.style.transform = ''; l.style.opacity = ''; }
+      var dx = g.x - g.x0;
+      if (Math.abs(dx) > 60) Watch.switchBy(dx < 0 ? 1 : -1);
+      S.noClick = Date.now();
+    } else if (g.mode === 'drag') {
+      dragEnd();
+    } else if (g.mode === 'long') {
+      releaseClick();
+    }
+    G = null;
+  }
+  function gLong() {
+    if (!G || G.mode) return;
+    S.noClick = Date.now() + 10000; // 長按之後的 click 不要觸發換頁
+    if (navigator.vibrate) try { navigator.vibrate(12); } catch (e) {}
+    if (G.tab) { G.mode = 'long'; openGroupSheet(Number(G.tab.dataset.wg)); return; }
+    if (curGroupIdx() === 'hold' || !S.hasGroups) { G.mode = 'long'; openRowSheet(G.row.dataset.sym); return; }
+    var list = document.getElementById('wlist');
+    G.mode = 'drag';
+    G.rows = [].slice.call(list.querySelectorAll('.qrow[data-sym]'));
+    G.idx = G.rows.indexOf(G.row);
+    G.h = G.row.offsetHeight;
+    G.to = G.idx;
+    G.row.classList.add('lifted');
+    list.classList.add('dragging');
+    G.auto = setInterval(function () {
+      if (!G || G.mode !== 'drag') return;
+      var v = G.y < 150 ? -8 : G.y > window.innerHeight - 140 ? 8 : 0;
+      if (v) { window.scrollBy(0, v); dragMove(); }
+    }, 16);
+  }
+  function releaseClick() { setTimeout(function () { S.noClick = Date.now(); }, 0); }
+  function dragMove() {
+    var dy = (G.y + window.scrollY) - (G.y0 + G.sy0);
+    G.row.style.transform = 'translateY(' + dy + 'px)';
+    var to = Math.max(0, Math.min(G.rows.length - 1, G.idx + Math.round(dy / G.h)));
+    if (to === G.to) return;
+    G.to = to;
+    G.rows.forEach(function (r, i) {
+      if (r === G.row) return;
+      var shift = (G.idx < to && i > G.idx && i <= to) ? -G.h : (G.idx > to && i < G.idx && i >= to) ? G.h : 0;
+      r.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+    });
+  }
+  function dragEnd() {
+    var g = G;
+    clearInterval(g.auto);
+    var list = document.getElementById('wlist');
+    if (list) list.classList.remove('dragging');
+    g.rows.forEach(function (r) { r.style.transform = ''; r.classList.remove('lifted'); });
+    var moved = Math.abs((g.y + window.scrollY) - (g.y0 + g.sy0)) > 8;
+    releaseClick();
+    var sym = g.row.dataset.sym;
+    if (!moved) { openRowSheet(sym); return; }
+    if (g.to === g.idx) return;
+    var arr = groups()[curGroupIdx()].symbols;
+    arr.splice(g.idx, 1);
+    arr.splice(g.to, 0, sym);
+    saveGroups();
+  }
+  document.addEventListener('touchstart', gStart, { passive: true });
+  document.addEventListener('touchmove', gMove, { passive: false });
+  document.addEventListener('touchend', gEnd);
+  document.addEventListener('touchcancel', gEnd);
+  document.addEventListener('mousedown', gStart);
+  document.addEventListener('mousemove', function (e) { if (G && G.mouse) gMove(e); });
+  document.addEventListener('mouseup', function () { if (G && G.mouse) gEnd(); });
+  document.addEventListener('contextmenu', function (e) {
+    if (S.view === Watch && (e.target.closest('#wlist .qrow[data-sym]') || e.target.closest('.gtab[data-wg]'))) e.preventDefault();
+  });
+
+  /* ---------- 長按選單 ---------- */
+  function openRowSheet(sym) {
+    var cur = curGroupIdx(), q = S.quotes[sym];
+    var inHold = cur === 'hold';
+    var others = groups().map(function (g, i) { return [g, i]; }).filter(function (x) { return x[1] !== cur && x[0].symbols.indexOf(sym) < 0; });
+    var title = '<h3>' + esc(q ? q.name : sym) + ' <small class="muted num" style="font-weight:400">' + sym + '</small></h3>';
+    var trade = '<div class="sheet-2"><button class="btn buy" data-go="trade/' + sym + '?side=BUY">買進</button><button class="btn sell" data-go="trade/' + sym + '?side=SELL">賣出</button></div>';
+    var items = '<button class="menu-item" style="width:100%" data-go="stock/' + sym + '">📈 看個股走勢<span>›</span></button>';
+    if (!inHold && S.hasGroups) {
+      items += '<button class="menu-item" style="width:100%" data-row="top:' + sym + '">⤒ 移到最上面<span></span></button>' +
+        '<button class="menu-item" style="width:100%" data-row="bottom:' + sym + '">⤓ 移到最下面<span></span></button>';
+    }
+    if (S.hasGroups) {
+      items += others.map(function (x) {
+        return '<button class="menu-item" style="width:100%" data-row="' + (inHold ? 'copy' : 'move') + ':' + sym + ':' + x[1] + '">' + (inHold ? '⭐ 加入「' : '📂 移到「') + esc(x[0].name) + '」<span>›</span></button>';
+      }).join('');
+      if (!inHold) items += '<button class="menu-item" style="width:100%" data-act="group-new" data-move="' + sym + '">📂 移到新群組…<span>›</span></button>';
+    }
+    if (!inHold) items += '<button class="menu-item danger" style="width:100%" data-row="del:' + sym + '">🗑 從「' + esc(groups()[cur].name) + '」刪除<span></span></button>';
+    sheet(title + trade + items);
+  }
+  function rowAction(spec) {
+    var p = spec.split(':'), act = p[0], sym = p[1], to = Number(p[2]);
+    var cur = curGroupIdx();
+    var arr = cur === 'hold' ? null : groups()[cur].symbols;
+    closeSheet();
+    if (act === 'del') { arr.splice(arr.indexOf(sym), 1); saveGroups('已刪除 ' + stockName(sym)); return; }
+    if (act === 'top' || act === 'bottom') { arr.splice(arr.indexOf(sym), 1); if (act === 'top') arr.unshift(sym); else arr.push(sym); saveGroups(); return; }
+    var dest = groups()[to];
+    if (!dest) return;
+    if (dest.symbols.length >= 50) { toast('每個群組最多 50 檔', 'err'); return; }
+    if (dest.symbols.indexOf(sym) < 0) dest.symbols.push(sym);
+    if (act === 'move' && arr) arr.splice(arr.indexOf(sym), 1);
+    saveGroups((act === 'move' ? '已移到「' : '已加入「') + dest.name + '」');
+  }
+  function openGroupSheet(i) {
+    var g = groups()[i];
+    if (!g) return;
+    if (needGroupsBackend()) return;
+    var n = groups().length;
+    var el = sheet('<h3>群組設定</h3><div class="field"><label>群組名稱</label><input class="input" id="g-name" maxlength="10" value="' + esc(g.name) + '"></div>' +
+      '<div class="sheet-2"><button class="btn ghost" data-gmove="-1" ' + (i === 0 ? 'disabled' : '') + '>← 往左移</button><button class="btn ghost" data-gmove="1" ' + (i === n - 1 ? 'disabled' : '') + '>往右移 →</button></div>' +
+      (n > 1 ? '<button class="menu-item danger" style="width:100%" id="g-del">🗑 刪除這個群組（' + g.symbols.length + ' 檔）<span></span></button>' : '<div class="note" style="padding:6px 0">至少要保留一個群組</div>') +
+      '<button class="btn primary block" id="g-save" style="margin-top:12px">儲存</button>');
+    el.querySelector('#g-save').addEventListener('click', function () {
+      var cur = groups()[i] || g; // 群組清單可能剛被重新整理過，要用最新的那份
+      cur.name = el.querySelector('#g-name').value.trim().slice(0, 10) || cur.name;
+      closeSheet(); saveGroups('已儲存');
+    });
+    [].forEach.call(el.querySelectorAll('[data-gmove]'), function (b) {
+      b.addEventListener('click', function () {
+        var d = Number(b.dataset.gmove), list = groups();
+        var x = list.splice(i, 1)[0];
+        list.splice(i + d, 0, x);
+        if (curGroupIdx() === i) setGroup(i + d);
+        closeSheet(); saveGroups();
+      });
+    });
+    var del = el.querySelector('#g-del');
+    if (del) del.addEventListener('click', function () {
+      if (!confirmInline(del, '再按一次確認刪除「' + esc(g.name) + '」')) return;
+      groups().splice(i, 1);
+      setGroup(0);
+      closeSheet(); saveGroups('已刪除群組');
+    });
+  }
+  function openNewGroup(moveSym, addSym) {
+    if (needGroupsBackend()) return;
+    if (groups().length >= 10) { toast('群組最多 10 個', 'err'); return; }
+    var el = sheet('<h3>新增群組</h3><div class="field"><label>群組名稱</label><input class="input" id="g-name" maxlength="10" placeholder="例如：ETF、存股、觀察中" value="自選' + (groups().length + 1) + '"></div>' +
+      '<button class="btn primary block" id="g-save" style="margin-top:8px">建立</button>');
+    var input = el.querySelector('#g-name');
+    setTimeout(function () { input.select(); }, 50);
+    el.querySelector('#g-save').addEventListener('click', function () {
+      var name = input.value.trim().slice(0, 10) || ('自選' + (groups().length + 1));
+      var from = curGroupIdx();
+      var first = moveSym || addSym;
+      groups().push({ name: name, symbols: first ? [first] : [] });
+      if (moveSym && from !== 'hold') { var a = groups()[from].symbols; a.splice(a.indexOf(moveSym), 1); }
+      setGroup(groups().length - 1);
+      closeSheet(); saveGroups('已建立「' + name + '」');
+    });
+  }
+  /** 個股頁的星星：選要加到哪些群組 */
+  function openGroupPicker(sym) {
+    if (!S.hasGroups) { toggleWatch(sym); return; }
+    function body() {
+      return '<h3>加入自選 <small class="muted" style="font-weight:400">' + esc(stockName(sym)) + '</small></h3>' +
+        groups().map(function (g, i) {
+          var on = g.symbols.indexOf(sym) >= 0;
+          return '<button class="menu-item gpick ' + (on ? 'on' : '') + '" style="width:100%" data-gpick="' + i + '"><span>' + esc(g.name) + ' <small class="muted num">' + g.symbols.length + '</small></span><span class="ck">' + (on ? '✓' : '') + '</span></button>';
+        }).join('') +
+        '<button class="menu-item" style="width:100%" data-act="group-new" data-addsym="' + sym + '">＋ 新增群組<span>›</span></button>' +
+        '<button class="btn primary block" data-act="close-sheet" style="margin-top:12px">完成</button>';
+    }
+    var el = sheet(body());
+    el.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-gpick]');
+      if (!b) return;
+      var g = groups()[Number(b.dataset.gpick)], k = g.symbols.indexOf(sym);
+      if (k >= 0) g.symbols.splice(k, 1); else if (g.symbols.length >= 50) return toast('每個群組最多 50 檔', 'err'); else g.symbols.push(sym);
+      el.querySelector('.sheet').innerHTML = '<div class="grab"></div>' + body();
+      saveGroups();
+      if (S.view === Stock) Stock.updateStar();
+    });
+  }
 
   /* ================= 名詞說明 ================= */
   function term(key, text) {
@@ -483,6 +896,8 @@
       if (t.credit && (t.unit === 'odd' || t.qty > 50)) { t.unit = 'lot'; t.qty = 1; }
       this.render();
       var self = this;
+      if (S.prefs.trade.layout === 'classic') capi('~intra:' + sym, 'intraday', { symbol: sym }).then(function () { if (S.view === Trade) self.update(); }).catch(function () {});
+      if (S.prefs.trade.layout === 'ladder') capi('orders:pending', 'orders', { filter: 'pending', limit: 150 }).then(function () { if (S.view === Trade) self.update(); }).catch(function () {});
       Promise.all([api('quotes', { symbols: sym }), api('me')]).then(function (res) {
         Object.assign(S.quotes, res[0]); S.account = res[1];
         var q = res[0][sym];
@@ -493,6 +908,7 @@
     },
     poll: function () {
       var self = this;
+      if (S.prefs.trade.layout === 'classic') capi('~intra:' + S.trade.symbol, 'intraday', { symbol: S.trade.symbol }).catch(function () {});
       return api('quotes', { symbols: S.trade.symbol }).then(function (q) {
         Object.assign(S.quotes, q);
         if (S.view === Trade) self.update();
@@ -578,7 +994,8 @@
         (bids.length ? bids.map(function (l) { return lv(l, 'var(--up)'); }).join('') : '<div class="note" style="padding:4px 10px">無買盤</div>') +
         '<div class="book-h" style="padding:4px 10px 0"><span>買價</span><span>量</span></div></div>';
     },
-    render: function () {
+    /** 下單畫面的各個區塊，三種版面共用 */
+    parts: function () {
       var t = S.trade, q = S.quotes[t.symbol], acc = S.account;
       var buy = t.side === 'BUY';
       var opening = this.opening();
@@ -588,27 +1005,143 @@
       var open = S.market && S.market.status ? S.market.status.open : true;
       var mini = 'style="height:22px;font-size:11px;padding:0 8px"';
       var label = tradeLabel(t.side, t.credit);
-      var inner = this.pickHtml() + (S.oldBackend ? '' :
-        '<div class="credit-row"><div class="seg">' + ['', 'MARGIN', 'SHORT'].map(function (c) {
+      return {
+        credit: S.oldBackend ? '' : '<div class="credit-row"><div class="seg">' + ['', 'MARGIN', 'SHORT'].map(function (c) {
           return '<button class="' + (t.credit === c ? 'on' : '') + '" data-credit="' + c + '">' + CREDIT_INFO[c][0] + '</button>';
-        }).join('') + '</div><div class="credit-tip">' + (t.credit ? term(t.credit === 'MARGIN' ? 'margin' : 'short', '❓') + ' ' : '') + CREDIT_INFO[t.credit][1] + '</div></div>') +
-        '<div class="trade-wrap"><div>' +
-        '<div class="seg bs"><button class="buy ' + (buy ? 'on' : '') + '" data-side="BUY">' + tradeLabel('BUY', t.credit) + '</button><button class="sell ' + (!buy ? 'on' : '') + '" data-side="SELL">' + tradeLabel('SELL', t.credit) + '</button></div>' +
-        '<div class="field"><label><span>委託價</span><span class="seg" style="padding:2px;gap:2px;margin-top:-4px"><button ' + mini + ' class="' + (t.type === 'LIMIT' ? 'on' : '') + '" data-type="LIMIT">限價</button><button ' + mini + ' class="' + (t.type === 'MARKET' ? 'on' : '') + '" data-type="MARKET">市價</button></span></label>' +
-        '<div class="stepper ' + (t.type === 'MARKET' ? 'disabled' : '') + '"><button data-step="price:-1">−</button><input id="in-price" inputmode="decimal" value="' + (t.type === 'MARKET' ? '市價' : esc(t.price)) + '" ' + (t.type === 'MARKET' ? 'disabled' : '') + '><button data-step="price:1">＋</button></div>' +
-        (q ? '<div class="quick"><button data-setprice="' + q.limitDown + '" class="down">跌停</button><button data-setprice="' + ((q.bids[0] || [q.price])[0]) + '">買一</button><button data-setprice="' + ((q.asks[0] || [q.price])[0]) + '">賣一</button><button data-setprice="' + q.limitUp + '" class="up">漲停</button></div>' : '') +
+        }).join('') + '</div><div class="credit-tip">' + (t.credit ? term(t.credit === 'MARGIN' ? 'margin' : 'short', '❓') + ' ' : '') + CREDIT_INFO[t.credit][1] + '</div></div>',
+        side: '<div class="seg bs"><button class="buy ' + (buy ? 'on' : '') + '" data-side="BUY">' + tradeLabel('BUY', t.credit) + '</button><button class="sell ' + (!buy ? 'on' : '') + '" data-side="SELL">' + tradeLabel('SELL', t.credit) + '</button></div>',
+        price: '<div class="field"><label><span>委託價</span><span class="seg" style="padding:2px;gap:2px;margin-top:-4px"><button ' + mini + ' class="' + (t.type === 'LIMIT' ? 'on' : '') + '" data-type="LIMIT">限價</button><button ' + mini + ' class="' + (t.type === 'MARKET' ? 'on' : '') + '" data-type="MARKET">市價</button></span></label>' +
+          '<div class="stepper ' + (t.type === 'MARKET' ? 'disabled' : '') + '"><button data-step="price:-1">−</button><input id="in-price" inputmode="decimal" value="' + (t.type === 'MARKET' ? '市價' : esc(t.price)) + '" ' + (t.type === 'MARKET' ? 'disabled' : '') + '><button data-step="price:1">＋</button></div>' +
+          (q ? '<div class="quick"><button data-setprice="' + q.limitDown + '" class="down">跌停</button><button data-setprice="' + ((q.bids[0] || [q.price])[0]) + '">買一</button><button data-setprice="' + ((q.asks[0] || [q.price])[0]) + '">賣一</button><button data-setprice="' + q.limitUp + '" class="up">漲停</button></div>' : '') +
+          '</div>',
+        qty: '<div class="field"><label><span>數量</span>' + (t.credit ? '<span class="muted">信用交易只能整張</span>' : '<span class="seg" style="padding:2px;gap:2px;margin-top:-4px"><button ' + mini + ' class="' + (t.unit === 'lot' ? 'on' : '') + '" data-unit="lot">整股(張)</button><button ' + mini + ' class="' + (t.unit === 'odd' ? 'on' : '') + '" data-unit="odd">零股(股)</button></span>') + '</label>' +
+          '<div class="stepper"><button data-step="qty:-1">−</button><input id="in-qty" inputmode="numeric" value="' + esc(t.qty) + '"><button data-step="qty:1">＋</button></div>' +
+          '<div class="quick">' + (t.unit === 'lot' || t.credit ? [1, 2, 5, 10] : [1, 10, 100, 500]).map(function (n) { return '<button data-setqty="' + n + '">' + n + '</button>'; }).join('') + '</div></div>',
+        info: '<div class="field"><label><span>' + info + '</span><span id="lot-text" class="num">' + lotText(this.shares()) + '</span></label></div>',
+        est: '<div class="est" id="est">' + this.estHtml() + '</div>',
+        memo: '<div class="memo-box"><label>📓 交易日記：為什麼' + label + '？<span class="muted">（選填，之後可以回頭檢討）</span></label>' +
+          '<textarea id="in-memo" maxlength="200" rows="2" placeholder="' + (buy ? '例如：殖利率 5%、跌到季線附近想分批買' : '例如：已經漲 20% 先獲利了結') + '">' + esc(t.memo) + '</textarea></div>',
+        submit: '<div style="padding:0 12px"><button class="btn block ' + (buy ? 'buy' : 'sell') + '" data-act="submit-order">' + label + (open ? '' : '（預約）') + '</button></div>',
+        notes: '<div class="note">・整股 1 張 = 1,000 股；零股 1–999 股。' + term('lot', '說明') + '<br>・' + term('limitOrder', '限價單') + '：價格到了才成交，當日收盤沒成交自動失效。<br>・' + term('marketOrder', '市價單') + '：用目前成交價立即成交。<br>・同一天買進又賣出是' + term('daytrade', '當沖') + '，證交稅減半。</div>'
+      };
+    },
+    /** 標準版：五檔 + 試算 + 日記，區塊可以自己開關 */
+    proHtml: function () {
+      var P = S.prefs.trade, x = this.parts();
+      var left = x.side + x.price + x.qty + x.info + (P.est ? x.est : '');
+      var body = P.book
+        ? '<div class="trade-wrap' + (P.bookLeft ? ' book-left' : '') + '"><div>' + left + '</div><div id="sidebook">' + this.sideBook() + '</div></div>'
+        : '<div class="trade-wrap solo"><div>' + left + '</div></div>';
+      return this.pickHtml() + x.credit + body + (P.memo ? x.memo : '') + x.submit + (P.notes ? x.notes : '');
+    },
+    /** 簡易版：大按鈕，只有現股 */
+    simpleHtml: function () {
+      var x = this.parts();
+      return this.pickHtml() + '<div class="simple">' + x.side + x.qty + x.price +
+        '<div class="simple-total" id="est">' + this.simpleEst() + '</div>' + x.info + '</div>' +
+        (S.prefs.trade.memo ? x.memo : '') + x.submit +
+        '<div class="note">簡易版只能買賣現股。想用融資融券、看五檔，按右上角 <b>版面</b> 換成「標準版」或「閃電下單」。</div>';
+    },
+    simpleEst: function () {
+      var r = this.calc(), buy = S.trade.side === 'BUY';
+      return '<span>' + r.totalLabel + '</span><b class="num ' + (buy ? 'up' : 'down') + '">' + fm(r.total) + '</b>' +
+        '<small>含手續費 ' + fm(r.fee) + (r.tax ? '、證交稅 ' + fm(r.tax) : '') + '</small>';
+    },
+    /** 閃電下單：價格階梯，點哪一格就用那一格的價格下限價單 */
+    ladderHtml: function () {
+      var t = S.trade, acc = S.account, x = this.parts();
+      var info = '<div class="lad-info"><span>可用 <b class="num">' + (acc ? fm(acc.availableCash) : '--') + '</b></span><span>' +
+        (t.credit === 'SHORT' ? '可回補' : '可賣') + ' <b class="num">' + lotText(this.closable()) + '</b></span><span>每次 <b class="num" id="lot-text">' + lotText(this.shares()) + '</b></span></div>';
+      return this.pickHtml() + x.credit + '<div class="lad-top">' + x.qty + info + '</div>' +
+        '<div class="ladder" id="ladder">' + this.ladderRows() + '</div>' +
+        '<div class="note">點左邊「買」或右邊「賣」，就用那一格的價格下限價單' + (S.prefs.trade.confirm ? '，送出前會再確認一次。' : '。<b class="up">已關閉確認，點了就直接送出。</b>') +
+        '<br>格子裡的數字是你在那個價位還沒成交的委託。</div>';
+    },
+    ladderRows: function () {
+      var t = S.trade, q = S.quotes[t.symbol];
+      if (!q || !q.price) return '<div class="skeleton" style="height:360px;margin:8px 12px"></div>';
+      var N = 8, ups = [], downs = [], p = q.price, i;
+      for (i = 0; i < N; i++) { p = r2(p + tickSize(p)); if (q.limitUp && p > q.limitUp + 1e-9) break; ups.push(p); }
+      p = q.price;
+      for (i = 0; i < N; i++) { p = r2(p - tickSize(p - 0.0001)); if (p <= 0 || (q.limitDown && p < q.limitDown - 1e-9)) break; downs.push(p); }
+      var prices = ups.reverse().concat([q.price], downs);
+      var bid = {}, ask = {}, max = 1;
+      (q.bids || []).forEach(function (l) { bid[fp(l[0])] = l[1]; max = Math.max(max, l[1]); });
+      (q.asks || []).forEach(function (l) { ask[fp(l[0])] = l[1]; max = Math.max(max, l[1]); });
+      var mine = {};
+      (cget('orders:pending') || []).forEach(function (o) {
+        if (o.symbol !== t.symbol || o.status !== 'PENDING' || o.type !== 'LIMIT') return;
+        var k = fp(o.limitPrice) + (o.side === 'BUY' ? 'b' : 's');
+        mine[k] = (mine[k] || 0) + o.shares;
+      });
+      var near = function (a, b) { return b && Math.abs(a - b) < 1e-9; };
+      return '<div class="lad-h"><span>' + tradeLabel('BUY', t.credit) + '</span><span>委買量</span><span>價格</span><span>委賣量</span><span>' + tradeLabel('SELL', t.credit) + '</span></div>' +
+        prices.map(function (px) {
+          var k = fp(px), b = bid[k], a = ask[k];
+          var tag = near(px, q.limitUp) ? ' lim-up' : near(px, q.limitDown) ? ' lim-down' : '';
+          return '<div class="lad-row' + (near(px, q.price) ? ' cur' : '') + tag + '">' +
+            '<button class="lad-btn buy" data-lad="BUY:' + px + '">' + (mine[k + 'b'] ? '<i class="num">' + lotText(mine[k + 'b']) + '</i>' : '買') + '</button>' +
+            '<span class="lad-v bidv num">' + (b ? '<em style="width:' + (b / max * 100) + '%"></em><span>' + fm(b) + '</span>' : '') + '</span>' +
+            '<span class="lad-p num ' + cls(px - q.prevClose) + '">' + fp(px) + '</span>' +
+            '<span class="lad-v askv num">' + (a ? '<em style="width:' + (a / max * 100) + '%"></em><span>' + fm(a) + '</span>' : '') + '</span>' +
+            '<button class="lad-btn sell" data-lad="SELL:' + px + '">' + (mine[k + 's'] ? '<i class="num">' + lotText(mine[k + 's']) + '</i>' : '賣') + '</button></div>';
+        }).join('');
+    },
+    /** 經典版：券商 App 常見的「左邊標籤、右邊大按鈕」表格式，底部固定下單鈕 */
+    classicHtml: function () {
+      var t = S.trade, q = S.quotes[t.symbol], buy = t.side === 'BUY';
+      var seg = function (attr, cur, list) {
+        return '<div class="cseg">' + list.map(function (x) { return '<button class="' + (cur === x[0] ? 'on' : '') + '" ' + attr + '="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>';
+      };
+      var row = function (label, html) { return '<div class="crow"><div class="cl">' + label + '</div><div class="cv">' + html + '</div></div>'; };
+      var credit = S.oldBackend ? '' : row('種類', seg('data-credit', t.credit, [['', '現股'], ['MARGIN', '融資'], ['SHORT', '融券']]));
+      var unit = t.credit ? '<div class="cnote">信用交易只能整張</div>' : seg('data-unit', t.unit, [['lot', '整股'], ['odd', '零股']]);
+      var perUnit = t.unit === 'lot' || t.credit ? '1 單位<br>1000 股' : '1 單位<br>1 股';
+      var tif = t.tif || 'ROD';
+      var open = S.market && S.market.status ? S.market.status.open : true;
+      return '<div class="classic ' + (buy ? 'is-buy' : 'is-sell') + '">' +
+        row('商品', '<div class="cpick" data-act="search"><b class="num">' + esc(t.symbol) + '</b><span>' + esc(q ? q.name : '') + '</span>' +
+          (q ? '<em class="num ' + cls(q.change) + '">' + fp(q.price) + '</em>' : '') + icon('i-search') + '</div>') +
+        row('交易', unit) + credit +
+        row('條件', seg('data-tif', tif, [['ROD', 'ROD'], ['IOC', 'IOC'], ['FOK', 'FOK']])) +
+        row('類別', '<div class="cseg cseg-3"><button class="' + (t.type === 'LIMIT' ? 'on' : '') + '" data-type="LIMIT">限價</button><button class="' + (t.type === 'MARKET' ? 'on' : '') + '" data-type="MARKET">市價</button>' +
+          '<button class="cpx" data-act="pick-price">取價 ▾</button></div>') +
+        row('買賣', '<div class="cseg cseg-bs"><button class="buy ' + (buy ? 'on' : '') + '" data-side="BUY">' + tradeLabel('BUY', t.credit) + '</button><button class="sell ' + (!buy ? 'on' : '') + '" data-side="SELL">' + tradeLabel('SELL', t.credit) + '</button>' +
+          '<span class="cunit">' + perUnit + '</span></div>') +
+        row(t.unit === 'lot' || t.credit ? '張數' : '股數', '<div class="cstep"><input id="in-qty" inputmode="numeric" value="' + esc(t.qty) + '"><button data-step="qty:-1">−</button><button data-step="qty:1">＋</button></div>') +
+        row('價格', '<div class="cstep ' + (t.type === 'MARKET' ? 'disabled' : '') + '"><input id="in-price" inputmode="decimal" value="' + (t.type === 'MARKET' ? '市價' : esc(t.price)) + '" ' + (t.type === 'MARKET' ? 'disabled' : '') + '><button data-step="price:-1">−</button><button data-step="price:1">＋</button></div>') +
+        '<div class="csum"><span id="lot-text" class="num">' + lotText(this.shares()) + '</span><span id="est">' + this.classicEst() + '</span></div>' +
         '</div>' +
-        '<div class="field"><label><span>數量</span>' + (t.credit ? '<span class="muted">信用交易只能整張</span>' : '<span class="seg" style="padding:2px;gap:2px;margin-top:-4px"><button ' + mini + ' class="' + (t.unit === 'lot' ? 'on' : '') + '" data-unit="lot">整股(張)</button><button ' + mini + ' class="' + (t.unit === 'odd' ? 'on' : '') + '" data-unit="odd">零股(股)</button></span>') + '</label>' +
-        '<div class="stepper"><button data-step="qty:-1">−</button><input id="in-qty" inputmode="numeric" value="' + esc(t.qty) + '"><button data-step="qty:1">＋</button></div>' +
-        '<div class="quick">' + (t.unit === 'lot' || t.credit ? [1, 2, 5, 10] : [1, 10, 100, 500]).map(function (n) { return '<button data-setqty="' + n + '">' + n + '</button>'; }).join('') + '</div></div>' +
-        '<div class="field"><label><span>' + info + '</span><span id="lot-text" class="num">' + lotText(this.shares()) + '</span></label></div>' +
-        '<div class="est" id="est">' + this.estHtml() + '</div>' +
-        '</div><div id="sidebook">' + this.sideBook() + '</div></div>' +
-        '<div class="memo-box"><label>📓 交易日記：為什麼' + label + '？<span class="muted">（選填，之後可以回頭檢討）</span></label>' +
-        '<textarea id="in-memo" maxlength="200" rows="2" placeholder="' + (buy ? '例如：殖利率 5%、跌到季線附近想分批買' : '例如：已經漲 20% 先獲利了結') + '">' + esc(t.memo) + '</textarea></div>' +
-        '<div style="padding:0 12px"><button class="btn block ' + (buy ? 'buy' : 'sell') + '" data-act="submit-order">' + label + (open ? '' : '（預約）') + '</button></div>' +
-        '<div class="note">・整股 1 張 = 1,000 股；零股 1–999 股。' + term('lot', '說明') + '<br>・' + term('limitOrder', '限價單') + '：價格到了才成交，當日收盤沒成交自動失效。<br>・' + term('marketOrder', '市價單') + '：用目前成交價立即成交。<br>・同一天買進又賣出是' + term('daytrade', '當沖') + '，證交稅減半。</div>';
-      layout('trade', inner, topbar({ title: '下單' }));
+        '<div class="ticks-h"><span>成交明細</span><span class="muted">時間・成交・漲跌・單量</span></div><div class="ticks" id="ticks">' + this.ticksHtml() + '</div>' +
+        (tif !== 'ROD' ? '<div class="note">' + tif + '：送出後如果沒有馬上成交，系統會自動取消，不會留在委託簿上。</div>' : '') +
+        '<div class="cbar"><button class="btn ' + (buy ? 'buy' : 'sell') + '" data-act="submit-order">' + tradeLabel(t.side, t.credit) + (open ? '' : '（預約）') + '</button><button class="btn ghost" data-act="classic-reset">清除</button></div>';
+    },
+    classicEst: function () {
+      var r = this.calc();
+      return r.totalLabel + ' <b class="num">' + fm(r.total) + '</b>';
+    },
+    ticksHtml: function () {
+      var it = cget('~intra:' + S.trade.symbol), q = S.quotes[S.trade.symbol];
+      var pts = it && it.points ? it.points : [];
+      if (!pts.length || !q) return '<div class="note" style="padding:10px 14px">還沒有成交明細（開盤後每分鐘更新）</div>';
+      var out = [];
+      for (var i = pts.length - 1; i >= 0 && out.length < 8; i--) {
+        var p = pts[i], vol = i > 0 ? p[2] - pts[i - 1][2] : p[2];
+        var hh = String(p[0]).padStart(4, '0');
+        var ch = p[1] - q.prevClose;
+        out.push('<div class="tick"><span class="num">' + hh.slice(0, 2) + ':' + hh.slice(2) + '</span><span class="num ' + cls(ch) + '">' + fp(p[1]) + '</span>' +
+          '<span class="num ' + cls(ch) + '">' + (ch > 0 ? '+' : ch < 0 ? '-' : '') + fc(ch, p[1]) + '</span><span class="num">' + fm(Math.max(vol, 0)) + '</span><span class="muted">張</span></div>');
+      }
+      return out.join('');
+    },
+    render: function () {
+      var mode = S.prefs.trade.layout;
+      if (mode === 'simple' && S.trade.credit) S.trade.credit = '';
+      var inner = mode === 'simple' ? this.simpleHtml() : mode === 'ladder' ? this.ladderHtml() : mode === 'classic' ? this.classicHtml() : this.proHtml();
+      var names = { pro: '標準', simple: '簡易', ladder: '閃電', classic: '經典' };
+      layout('trade', '<div class="trade-' + mode + '">' + inner + '</div>', topbar({ title: '下單',
+        extra: '<button class="flash-btn ' + (mode === 'ladder' ? 'on' : '') + '" data-act="flash-toggle" aria-label="切換閃電下單">⚡</button>' +
+          '<button class="lay-btn" data-act="trade-settings">' + icon('i-layout') + names[mode] + '</button>' }));
       this.bindInputs();
     },
     update: function () {
@@ -616,11 +1149,19 @@
       if (pick) pick.outerHTML = this.pickHtml();
       var sb = document.getElementById('sidebook');
       if (sb) sb.innerHTML = this.sideBook();
+      var ld = document.getElementById('ladder');
+      if (ld) ld.innerHTML = this.ladderRows();
+      var tk = document.getElementById('ticks');
+      if (tk) tk.innerHTML = this.ticksHtml();
+      var cp = document.querySelector('.cpick em');
+      var q = S.quotes[S.trade.symbol];
+      if (cp && q) { cp.textContent = fp(q.price); cp.className = 'num ' + cls(q.change); }
       this.updateEst();
     },
     updateEst: function () {
       var est = document.getElementById('est');
-      if (est) est.innerHTML = this.estHtml();
+      var mode = S.prefs.trade.layout;
+      if (est) est.innerHTML = mode === 'simple' ? this.simpleEst() : mode === 'classic' ? this.classicEst() : this.estHtml();
       var lt = document.getElementById('lot-text');
       if (lt) lt.textContent = lotText(this.shares());
     },
@@ -656,6 +1197,7 @@
       if (!shares) return toast('請輸入數量', 'err');
       if (t.type === 'LIMIT' && !(Number(t.price) > 0)) return toast('請輸入價格', 'err');
       if (!this.opening() && S.account && shares > this.closable()) return toast((t.credit === 'SHORT' ? '可回補' : '可賣') + '只有 ' + lotText(this.closable()), 'err');
+      if (!S.prefs.trade.confirm) { this.send(); return; }
       var buy = t.side === 'BUY';
       var px = this.execPrice();
       var r = this.calc();
@@ -673,19 +1215,25 @@
         (open ? '' : '<div class="banner" style="margin:0 0 14px">現在不是交易時間，這張單會在下一個交易日開盤後撮合。</div>') +
         '<div style="display:grid;grid-template-columns:1fr 2fr;gap:10px"><button class="btn ghost" data-act="close-sheet">取消</button>' +
         '<button class="btn ' + (buy ? 'buy' : 'sell') + '" id="confirm-btn">確認送出</button></div>');
-      el.querySelector('#confirm-btn').addEventListener('click', function () {
-        var b = this;
-        b.disabled = true; b.innerHTML = '<span class="spinner"></span>';
-        api('order', { symbol: t.symbol, side: t.side, type: t.type, price: t.type === 'LIMIT' ? Number(t.price) : 0, shares: shares, credit: t.credit, memo: t.memo }).then(function (o) {
-          closeSheet();
-          if (o.status === 'FILLED') toast(o.label + '成交 ' + o.name + ' ' + lotText(o.shares) + ' @ ' + fp(o.fillPrice), 'ok');
-          else if (o.status === 'PENDING') toast('委託成功，等待成交', 'ok');
-          else toast('委託失敗：' + (o.note || o.statusText), 'err');
-          t.memo = '';
-          checkMissions();
-          return api('me').then(function (a) { S.account = a; if (S.view === Trade) Trade.render(); });
-        }).catch(function (err) { toast(err.message, 'err'); b.disabled = false; b.textContent = '確認送出'; });
-      });
+      el.querySelector('#confirm-btn').addEventListener('click', function () { Trade.send(this); });
+    },
+    send: function (b) {
+      var t = S.trade, shares = this.shares();
+      if (S.sending) return;
+      S.sending = true;
+      if (b) { b.disabled = true; b.innerHTML = '<span class="spinner"></span>'; }
+      api('order', { symbol: t.symbol, side: t.side, type: t.type, price: t.type === 'LIMIT' ? Number(t.price) : 0, shares: shares, credit: t.credit, memo: t.memo, tif: S.prefs.trade.layout === 'classic' && t.tif && t.tif !== 'ROD' ? t.tif : undefined }).then(function (o) {
+        closeSheet();
+        if (o.status === 'FILLED') toast(o.label + '成交 ' + o.name + ' ' + lotText(o.shares) + ' @ ' + fp(o.fillPrice), 'ok');
+        else if (o.status === 'PENDING') toast('委託成功，等待成交', 'ok');
+        else if (o.status === 'CANCELLED') toast(o.note || '已取消', 'err');
+        else toast('委託失敗：' + (o.note || o.statusText), 'err');
+        t.memo = '';
+        checkMissions();
+        capi('orders:pending', 'orders', { filter: 'pending', limit: 150 }).then(function () { if (S.view === Trade) Trade.update(); }).catch(function () {});
+        return api('me').then(function (a) { S.account = a; if (S.view === Trade) Trade.render(); });
+      }).catch(function (err) { toast(err.message, 'err'); if (b) { b.disabled = false; b.textContent = '確認送出'; } })
+        .then(function () { S.sending = false; });
     }
   };
 
@@ -1146,7 +1694,7 @@
         var box = document.getElementById('sres');
         if (!box) return;
         box.innerHTML = list.length ? list.map(function (s) {
-          var on = S.watchlist.indexOf(s.symbol) >= 0;
+          var on = watchTarget().symbols.indexOf(s.symbol) >= 0;
           return '<div class="srow"><div class="grow" data-pick="' + s.symbol + '"><div class="nm">' + esc(s.name) + '</div><div class="cd num">' + s.symbol + ' · ' + (s.market === 'otc' ? '上櫃' : '上市') + '</div></div>' +
             '<button class="star-btn ' + (on ? 'on' : '') + '" data-watch="' + s.symbol + '">' + icon(on ? 'i-star' : 'i-star-o') + '</button></div>';
         }).join('') : '<div class="empty">找不到「' + esc(v) + '」<br><span style="font-size:12px">股票清單每天收盤後更新，新上市的股票隔天才會出現</span></div>';
@@ -1160,13 +1708,15 @@
     setTimeout(function () { input.focus(); }, 50);
   }
 
+  /** 搜尋結果的星星：加入 / 移出目前的群組（在「庫存」頁時加到第一個群組） */
+  function watchTarget() { var i = curGroupIdx(); return groups()[i === 'hold' ? 0 : i]; }
   function toggleWatch(sym, btn) {
-    var on = S.watchlist.indexOf(sym) >= 0;
-    return api(on ? 'watchRemove' : 'watchAdd', { symbol: sym }).then(function (wl) {
-      S.watchlist = wl;
-      toast(on ? '已從自選移除' : '已加入自選', 'ok');
-      if (btn) { btn.classList.toggle('on', !on); btn.innerHTML = icon(!on ? 'i-star' : 'i-star-o'); }
-    }).catch(function (e) { toast(e.message, 'err'); });
+    var g = watchTarget(), k = g.symbols.indexOf(sym), on = k >= 0;
+    if (!on && g.symbols.length >= 50) { toast('每個群組最多 50 檔', 'err'); return; }
+    if (on) g.symbols.splice(k, 1); else g.symbols.push(sym);
+    if (btn) { btn.classList.toggle('on', !on); btn.innerHTML = icon(!on ? 'i-star' : 'i-star-o'); }
+    if (S.view === Stock) Stock.updateStar();
+    return saveGroups(on ? '已從「' + g.name + '」移除' : '已加入「' + g.name + '」');
   }
 
   /* ================= 帳戶選單 ================= */
@@ -1196,6 +1746,8 @@
 
   /* ================= 事件 ================= */
   document.addEventListener('click', function (e) {
+    if (S.noClick && Date.now() - S.noClick < 250) { e.preventDefault(); e.stopPropagation(); return; }
+    if (S.noClick && S.noClick > Date.now()) { e.preventDefault(); e.stopPropagation(); return; }
     var t = e.target;
     var overlay = t.closest('.overlay');
     if (overlay && t === overlay) { closeSheet(); return; }
@@ -1210,7 +1762,22 @@
       if (act === 'auth-login') { renderAuth('login'); return; }
       if (act === 'auth-register') { renderAuth('register'); return; }
       if (act === 'submit-order') { Trade.submit(); return; }
-      if (act === 'star') { toggleWatch(Stock.sym, a); return; }
+      if (act === 'star') { openGroupPicker(Stock.sym); return; }
+      if (act === 'trade-settings') { openTradeSettings(); return; }
+      if (act === 'flash-toggle') {
+        var cur = S.prefs.trade.layout;
+        if (cur === 'ladder') setPrefs({ trade: { layout: S.prefs.trade.prev || 'pro' } });
+        else setPrefs({ trade: { layout: 'ladder', prev: cur } });
+        Trade.enter(S.params); return;
+      }
+      if (act === 'pick-price') { openPricePick(); return; }
+      if (act === 'classic-reset') {
+        var cq = S.quotes[S.trade.symbol];
+        S.trade.qty = 1; S.trade.price = cq ? cq.price : ''; S.trade.type = 'LIMIT'; S.trade.tif = 'ROD'; S.trade.memo = '';
+        Trade.render(); toast('已清除'); return;
+      }
+      if (act === 'group-new') { openNewGroup(a.dataset.move, a.dataset.addsym); return; }
+      if (act === 'wcol') { var cyc = { pct: 'vol', vol: 'amp', amp: 'pct' }; setPrefs({ wcol: cyc[S.prefs.wcol] }); Watch.render(); return; }
       if (act === 'alert-new') { openAlertForm(Stock.sym); return; }
       if (act === 'contest-new') { openContestForm(); return; }
       if (act === 'contest-join') { openJoinForm(); return; }
@@ -1276,6 +1843,20 @@
     if ((d = t.closest('[data-step]'))) { var p = d.dataset.step.split(':'); Trade.step(p[0], Number(p[1])); return; }
     if ((d = t.closest('[data-setprice]'))) { S.trade.type = 'LIMIT'; S.trade.price = Number(d.dataset.setprice); Trade.render(); return; }
     if ((d = t.closest('[data-setqty]'))) { S.trade.qty = Number(d.dataset.setqty); document.getElementById('in-qty').value = S.trade.qty; Trade.updateEst(); return; }
+    if ((d = t.closest('[data-wg]'))) {
+      var wg = d.dataset.wg === 'hold' ? 'hold' : Number(d.dataset.wg);
+      var order = groups().map(function (x, i) { return i; }).concat(['hold']);
+      var dir = order.indexOf(wg) - order.indexOf(curGroupIdx());
+      setGroup(wg); Watch.renderList(dir); return;
+    }
+    if ((d = t.closest('[data-row]'))) { rowAction(d.dataset.row); return; }
+    if ((d = t.closest('[data-tif]')) && S.view === Trade) { S.trade.tif = d.dataset.tif; Trade.render(); return; }
+    if ((d = t.closest('[data-pp]')) && S.view === Trade) { closeSheet(); S.trade.type = 'LIMIT'; S.trade.price = Number(d.dataset.pp); Trade.render(); return; }
+    if ((d = t.closest('[data-lad]')) && S.view === Trade) {
+      var lp = d.dataset.lad.split(':');
+      S.trade.side = lp[0]; S.trade.type = 'LIMIT'; S.trade.price = Number(lp[1]);
+      Trade.submit(); return;
+    }
     if ((d = t.closest('[data-ofilter]'))) { S.ordersFilter = d.dataset.ofilter; Orders.enter(); return; }
     if ((d = t.closest('[data-krange]'))) {
       S.kRange = Number(d.dataset.krange);
@@ -1310,7 +1891,7 @@
   }
 
   window.addEventListener('hashchange', route);
-  window.addEventListener('resize', function () { if (S.view === Stock) Stock.drawChart(); });
+  window.addEventListener('resize', function () { if (S.view === Stock) Stock.drawChart(); if (S.view === Watch) Watch.stick(); });
 
   /* ================= 輪詢 ================= */
   setInterval(function () {

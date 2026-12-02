@@ -47,7 +47,7 @@ var AUTH_ACTIONS = {
     var wl = watchSymbols_(u.id);
     var quotes = getQuotes(wl);
     checkAlerts_(u.id);
-    return { account: account_(u), watchlist: wl, quotes: quotes, market: { status: marketStatus(), indices: getIndices() }, alerts: unseenAlerts_(u.id) };
+    return { account: account_(u), watchlist: wl, groups: watchGroups_(u), quotes: quotes, market: { status: marketStatus(), indices: getIndices() }, alerts: unseenAlerts_(u.id) };
   },
   journal: function (u) { return journal_(u); },
   memo: function (u, p) { return setMemo_(u, String(p.id), p.memo); },
@@ -66,8 +66,10 @@ var AUTH_ACTIONS = {
   cancel: function (u, p) { return cancelOrder(u, String(p.id)); },
   orders: function (u, p) { return listOrders_(u, p); },
   watchlist: function (u) { var wl = watchSymbols_(u.id); return { watchlist: wl, quotes: getQuotes(wl) }; },
-  watchAdd: function (u, p) { return watchAdd_(u, String(p.symbol)); },
+  watchAdd: function (u, p) { return watchAdd_(u, String(p.symbol), num_(p.group) || 0); },
   watchRemove: function (u, p) { return watchRemove_(u, String(p.symbol)); },
+  watchSave: function (u, p) { return watchSave_(u, p.groups); },
+  prefs: function (u, p) { return savePrefs_(u, p.prefs); },
   equity: function (u) { return equityHistory_(u); },
   reset: function (u) { return resetAccount_(u); },
   logout: function (u) { return logout_(u); }
@@ -117,7 +119,7 @@ function register_(p) {
       cash: conf('INITIAL_CASH'), createdAt: Date.now(), lastLogin: Date.now(), resets: 0
     });
     var wl = T('Watchlist');
-    (conf('DEFAULT_WATCH') || []).forEach(function (s, i) { wl.insert({ userId: user.id, symbol: s, addedAt: Date.now() + i }); });
+    (conf('DEFAULT_WATCH') || []).forEach(function (s, i) { wl.insert({ userId: user.id, symbol: s, addedAt: Date.now() + i, grp: 0, pos: i }); });
     return { token: token, user: publicUser_(user) };
   });
 }
@@ -161,7 +163,7 @@ function auth_(token) {
 }
 
 function publicUser_(u) {
-  return { id: u.id, username: u.username, displayName: u.displayName, createdAt: num_(u.createdAt), resets: num_(u.resets), email: u.email || '' };
+  return { id: u.id, username: u.username, displayName: u.displayName, createdAt: num_(u.createdAt), resets: num_(u.resets), email: u.email || '', prefs: prefsOf_(u) };
 }
 
 function resetAccount_(u) {
@@ -299,19 +301,111 @@ function listOrders_(u, p) {
 
 /* ---------- 自選股 ---------- */
 
-function watchSymbols_(userId) {
+function watchRows_(userId) {
   return T('Watchlist').filter(function (w) { return w.userId === userId; })
-    .sort(function (a, b) { return num_(a.addedAt) - num_(b.addedAt); })
-    .map(function (w) { return w.symbol; });
+    .sort(function (a, b) { return num_(a.grp) - num_(b.grp) || num_(a.pos) - num_(b.pos) || num_(a.addedAt) - num_(b.addedAt); });
 }
 
-function watchAdd_(u, symbol) {
+/** 所有群組合併、不重複的自選股（舊版前端、報價更新用） */
+function watchSymbols_(userId) {
+  var seen = {};
+  return watchRows_(userId).map(function (w) { return w.symbol; }).filter(function (s) { return seen[s] ? false : (seen[s] = true); });
+}
+
+/* ---------- 個人設定（JSON 存在 Users.prefs） ---------- */
+
+function prefsOf_(u) {
+  try { var p = JSON.parse(u.prefs || '{}'); return p && typeof p === 'object' ? p : {}; } catch (e) { return {}; }
+}
+
+var PREF_KEYS = { trade: 1, theme: 1, wcol: 1 };
+function savePrefs_(u, patch) {
+  if (!patch || typeof patch !== 'object') fail_('設定格式錯誤');
+  return withLock_(function () {
+    var t = T('Users');
+    var me = t.find(function (x) { return x.id === u.id; });
+    var p = prefsOf_(me);
+    Object.keys(patch).forEach(function (k) { if (PREF_KEYS[k]) p[k] = patch[k]; });
+    var str = JSON.stringify(p);
+    if (str.length > 3000) fail_('設定太大');
+    me.prefs = str;
+    t.update(me);
+    return p;
+  });
+}
+
+/* ---------- 自選股群組 ---------- */
+
+var MAX_GROUPS = 10, MAX_PER_GROUP = 50;
+
+function groupNames_(u) {
+  var n = prefsOf_(u).groups;
+  return Array.isArray(n) && n.length ? n.slice(0, MAX_GROUPS) : ['自選1'];
+}
+
+function watchGroups_(u) {
+  var names = groupNames_(u);
+  var groups = names.map(function (n) { return { name: n, symbols: [] }; });
+  watchRows_(u.id).forEach(function (w) {
+    var g = groups[num_(w.grp)] || groups[0];
+    if (g.symbols.indexOf(w.symbol) < 0) g.symbols.push(w.symbol);
+  });
+  return groups;
+}
+
+/** 一次存整個自選結構（新增群組、改名、排序、刪除、移動都用這個） */
+function watchSave_(u, groups) {
+  if (!Array.isArray(groups) || !groups.length) fail_('至少要有一個群組');
+  if (groups.length > MAX_GROUPS) fail_('群組最多 ' + MAX_GROUPS + ' 個');
+  var clean = groups.map(function (g, i) {
+    var name = String((g && g.name) || '').trim().slice(0, 10) || ('自選' + (i + 1));
+    var seen = {};
+    var syms = (Array.isArray(g && g.symbols) ? g.symbols : []).map(String).filter(function (s) {
+      if (!/^[0-9A-Z]{4,6}$/.test(s) || seen[s]) return false;
+      return (seen[s] = true);
+    });
+    if (syms.length > MAX_PER_GROUP) fail_('每個群組最多 ' + MAX_PER_GROUP + ' 檔');
+    return { name: name, symbols: syms };
+  });
+  withLock_(function () {
+    var users = T('Users');
+    var me = users.find(function (x) { return x.id === u.id; });
+    var p = prefsOf_(me);
+    p.groups = clean.map(function (g) { return g.name; });
+    me.prefs = JSON.stringify(p);
+    users.update(me);
+    u.prefs = me.prefs;
+
+    var wl = T('Watchlist');
+    var old = wl.filter(function (w) { return w.userId === u.id; }).sort(function (a, b) { return a._row - b._row; });
+    var added = {};
+    old.forEach(function (w) { if (!added[w.symbol] || num_(w.addedAt) < added[w.symbol]) added[w.symbol] = num_(w.addedAt); });
+    var want = [];
+    var now = Date.now();
+    clean.forEach(function (g, gi) {
+      g.symbols.forEach(function (s, pi) { want.push({ userId: u.id, symbol: s, addedAt: added[s] || now, grp: gi, pos: pi }); });
+    });
+    // 盡量沿用原本的列：內容一樣就不寫，減少寫入次數
+    for (var i = 0; i < Math.min(old.length, want.length); i++) {
+      var o = old[i], w = want[i];
+      if (o.symbol === w.symbol && num_(o.grp) === w.grp && num_(o.pos) === w.pos && num_(o.addedAt) === w.addedAt) continue;
+      o.symbol = w.symbol; o.grp = w.grp; o.pos = w.pos; o.addedAt = w.addedAt;
+      wl.update(o);
+    }
+    for (var j = old.length; j < want.length; j++) wl.insert(want[j]);
+    if (old.length > want.length) wl.removeAll(old.slice(want.length));
+  });
+  return watchGroups_(u);
+}
+
+function watchAdd_(u, symbol, group) {
   if (!/^[0-9A-Z]{4,6}$/.test(symbol)) fail_('代號格式錯誤');
   withLock_(function () {
     var wl = T('Watchlist');
-    if (!wl.find(function (w) { return w.userId === u.id && w.symbol === symbol; })) {
-      if (wl.filter(function (w) { return w.userId === u.id; }).length >= 50) fail_('自選股最多 50 檔');
-      wl.insert({ userId: u.id, symbol: symbol, addedAt: Date.now() });
+    var mine = wl.filter(function (w) { return w.userId === u.id && num_(w.grp) === group; });
+    if (!mine.some(function (w) { return w.symbol === symbol; })) {
+      if (mine.length >= MAX_PER_GROUP) fail_('每個群組最多 ' + MAX_PER_GROUP + ' 檔');
+      wl.insert({ userId: u.id, symbol: symbol, addedAt: Date.now(), grp: group, pos: mine.length });
     }
   });
   return watchSymbols_(u.id);
