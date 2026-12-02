@@ -19,6 +19,7 @@ function installTriggers() {
 
 /** 每分鐘：盤中更新報價 + 撮合委託；收盤後讓沒成交的單失效 */
 function onTick() {
+  resetReadMemo_();
   var now = new Date();
   if (!conf('ALWAYS_OPEN') && !isWeekday_(now)) return;
   var hhmm = tpeHHMM_(now);
@@ -41,6 +42,7 @@ function onTick() {
 
 /** 每天 15:30：更新股票清單、記錄每個人的總資產 */
 function onDaily() {
+  resetReadMemo_();
   if (!isWeekday_(new Date())) return;
   refreshStockList();
   snapshotEquity();

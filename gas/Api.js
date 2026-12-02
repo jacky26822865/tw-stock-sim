@@ -74,6 +74,7 @@ var AUTH_ACTIONS = {
 };
 
 function handle_(p) {
+  resetReadMemo_();
   try {
     var action = String(p.action || '');
     if (PUBLIC_ACTIONS[action]) return { ok: true, data: PUBLIC_ACTIONS[action](p) };
@@ -86,6 +87,8 @@ function handle_(p) {
     if (err instanceof AppError) return { ok: false, error: err.message, code: err.code || '' };
     console.error(err && err.stack || err);
     return { ok: false, error: '系統錯誤：' + (err && err.message || err) };
+  } finally {
+    resetReadMemo_();
   }
 }
 

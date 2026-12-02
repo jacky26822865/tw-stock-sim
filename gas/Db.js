@@ -55,8 +55,15 @@ function Table(name) {
   this.name = name;
   this.cols = SCHEMA[name];
   this.sh = sheet_(name);
-  this._rows = null;
+  this._rows = READ_MEMO_[name] || null;
 }
+
+/**
+ * 同一個請求裡，同一張表只讀一次（每次讀試算表約 0.1–0.3 秒，home 一次要讀好幾張）。
+ * 進入鎖、每個請求開始/結束、觸發器開始時都會清掉，確保不會讀到別人改過之前的舊資料。
+ */
+var READ_MEMO_ = {};
+function resetReadMemo_() { READ_MEMO_ = {}; }
 
 Table.prototype.all = function () {
   if (this._rows) return this._rows;
@@ -74,6 +81,7 @@ Table.prototype.all = function () {
     out.push(o);
   }
   this._rows = out;
+  READ_MEMO_[this.name] = out;
   return out;
 };
 
@@ -111,6 +119,7 @@ Table.prototype.removeAll = function (objs) {
   var rows = objs.map(function (o) { return o._row; }).sort(function (a, b) { return b - a; });
   for (var i = 0; i < rows.length; i++) this.sh.deleteRow(rows[i]);
   this._rows = null;
+  delete READ_MEMO_[this.name];
 };
 
 /** 整張表覆寫（股票清單用） */
@@ -122,6 +131,7 @@ Table.prototype.replaceAll = function (objs) {
     this.sh.getRange(2, 1, objs.length, this.cols.length).setValues(objs.map(function (o) { return self.toRow_(o); }));
   }
   this._rows = null;
+  delete READ_MEMO_[this.name];
 };
 
 function T(name) { return new Table(name); }
@@ -129,5 +139,6 @@ function T(name) { return new Table(name); }
 function withLock_(fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  try { return fn(); } finally { lock.releaseLock(); }
+  resetReadMemo_(); // 拿到鎖之後重新讀，才看得到別人剛寫進去的資料
+  try { return fn(); } finally { resetReadMemo_(); lock.releaseLock(); }
 }

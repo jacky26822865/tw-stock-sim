@@ -150,6 +150,30 @@ fs.mkdirSync(OUT, { recursive: true });
   await page.waitForSelector('.st.FILLED');
   await shot('10-orders');
 
+  step('委託明細展開 / 收合');
+  await page.click('.orow[data-oid] >> nth=0');
+  await page.waitForSelector('.odetail');
+  const detail = await page.textContent('.odetail');
+  for (const k of ['成交價', '手續費', '委託編號']) if (!detail.includes(k)) throw new Error('明細缺少 ' + k);
+  await shot('10b-order-detail');
+  await page.click('[data-ofilter=all]');
+  await page.waitForSelector('.orow[data-oid]');
+  await page.click('[data-ofilter=filled]');
+  await page.waitForSelector('.orow[data-oid]');
+  if (!(await page.$('.odetail'))) throw new Error('切換篩選後展開狀態不見了');
+  await page.click('.orow.open .t1');
+  await page.waitForFunction(() => !document.querySelector('.odetail'));
+
+  step('切換分頁要秒開（有快取）');
+  for (const tab of ['portfolio', 'orders', 'rank', 'watch']) {
+    const t0 = Date.now();
+    await page.click('.tabbar [data-go=' + tab + ']');
+    await page.waitForFunction(() => !document.querySelector('#page .skeleton'), null, { timeout: 3000 });
+    const ms = Date.now() - t0;
+    console.log('   ' + tab + '：' + ms + ' ms');
+    if (ms > 400) throw new Error(tab + ' 切換太慢：' + ms + ' ms');
+  }
+
   step('排行 → 玩家持股');
   await page.click('.tabbar [data-go=rank]');
   await page.waitForSelector('.rrow');

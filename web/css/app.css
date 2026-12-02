@@ -26,6 +26,8 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* 拿掉手機的雙擊縮放等待，點擊立刻反應 */
+a, button, input, select, textarea, label, [data-go], [data-act], [data-oid] { touch-action: manipulation; }
 html, body { margin: 0; height: 100%; background: #050608; }
 body {
   font-family: var(--font); color: var(--text); font-size: 14px; line-height: 1.4;
@@ -51,8 +53,7 @@ svg.i { width: 22px; height: 22px; display: block; }
 
 /* ---------- 頂部 ---------- */
 .topbar {
-  position: sticky; top: 0; z-index: 20; background: rgba(10,12,16,.92); backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px); padding-top: var(--safe-t); border-bottom: 1px solid var(--line-soft);
+  position: sticky; top: 0; z-index: 20; background: #0a0c10; padding-top: var(--safe-t); border-bottom: 1px solid var(--line-soft);
 }
 .topbar-row { height: 48px; display: flex; align-items: center; padding: 0 8px 0 14px; gap: 8px; }
 .topbar h1 { font-size: 17px; font-weight: 700; margin: 0; flex: 1; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -105,7 +106,7 @@ svg.i { width: 22px; height: 22px; display: block; }
 .tabbar {
   position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 520px; z-index: 30;
   height: calc(var(--tabbar-h) + var(--safe-b)); padding-bottom: var(--safe-b);
-  background: rgba(13,16,21,.96); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  background: #0d1015; will-change: transform;
   border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(5, 1fr);
 }
 .tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--muted); font-size: 10.5px; font-weight: 600; position: relative; }
@@ -235,6 +236,17 @@ svg.i { width: 22px; height: 22px; display: block; }
 .orow .t1 { font-weight: 600; font-size: 14.5px; display: flex; gap: 6px; align-items: center; }
 .orow .t2 { font-size: 12px; color: var(--muted); margin-top: 3px; }
 .orow .rt { text-align: right; }
+.orow[data-oid] { cursor: pointer; }
+.orow[data-oid]:active { background: var(--surface-2); }
+.orow.open { background: var(--surface); }
+.orow .chev { color: var(--muted); font-size: 11px; margin-top: 4px; }
+.hint-line { font-size: 11.5px; color: var(--muted); padding: 8px 14px 2px; }
+.odetail { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; gap: 7px 14px; background: var(--surface-2); border-radius: 10px; padding: 12px 14px; margin-top: 2px; animation: fade .15s; }
+.odetail .k { color: var(--muted); font-size: 12.5px; }
+.odetail .v { text-align: right; font-size: 13px; }
+.odetail .full { grid-column: 1 / -1; font-size: 12.5px; }
+.odetail .oacts { display: flex; gap: 8px; margin-top: 4px; }
+.odetail .oacts .btn { flex: 1; }
 .st { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 5px; }
 .st.PENDING { background: var(--accent-soft); color: var(--accent); }
 .st.FILLED { background: rgba(77,163,255,.14); color: var(--blue); }

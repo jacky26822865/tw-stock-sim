@@ -249,8 +249,15 @@ function Table(name) {
   this.name = name;
   this.cols = SCHEMA[name];
   this.sh = sheet_(name);
-  this._rows = null;
+  this._rows = READ_MEMO_[name] || null;
 }
+
+/**
+ * 同一個請求裡，同一張表只讀一次（每次讀試算表約 0.1–0.3 秒，home 一次要讀好幾張）。
+ * 進入鎖、每個請求開始/結束、觸發器開始時都會清掉，確保不會讀到別人改過之前的舊資料。
+ */
+var READ_MEMO_ = {};
+function resetReadMemo_() { READ_MEMO_ = {}; }
 
 Table.prototype.all = function () {
   if (this._rows) return this._rows;
@@ -268,6 +275,7 @@ Table.prototype.all = function () {
     out.push(o);
   }
   this._rows = out;
+  READ_MEMO_[this.name] = out;
   return out;
 };
 
@@ -305,6 +313,7 @@ Table.prototype.removeAll = function (objs) {
   var rows = objs.map(function (o) { return o._row; }).sort(function (a, b) { return b - a; });
   for (var i = 0; i < rows.length; i++) this.sh.deleteRow(rows[i]);
   this._rows = null;
+  delete READ_MEMO_[this.name];
 };
 
 /** 整張表覆寫（股票清單用） */
@@ -316,6 +325,7 @@ Table.prototype.replaceAll = function (objs) {
     this.sh.getRange(2, 1, objs.length, this.cols.length).setValues(objs.map(function (o) { return self.toRow_(o); }));
   }
   this._rows = null;
+  delete READ_MEMO_[this.name];
 };
 
 function T(name) { return new Table(name); }
@@ -323,7 +333,8 @@ function T(name) { return new Table(name); }
 function withLock_(fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  try { return fn(); } finally { lock.releaseLock(); }
+  resetReadMemo_(); // 拿到鎖之後重新讀，才看得到別人剛寫進去的資料
+  try { return fn(); } finally { resetReadMemo_(); lock.releaseLock(); }
 }
 
 /* ==================== gas/Market.js ==================== */
@@ -1217,6 +1228,7 @@ var AUTH_ACTIONS = {
 };
 
 function handle_(p) {
+  resetReadMemo_();
   try {
     var action = String(p.action || '');
     if (PUBLIC_ACTIONS[action]) return { ok: true, data: PUBLIC_ACTIONS[action](p) };
@@ -1229,6 +1241,8 @@ function handle_(p) {
     if (err instanceof AppError) return { ok: false, error: err.message, code: err.code || '' };
     console.error(err && err.stack || err);
     return { ok: false, error: '系統錯誤：' + (err && err.message || err) };
+  } finally {
+    resetReadMemo_();
   }
 }
 
@@ -1843,6 +1857,7 @@ function installTriggers() {
 
 /** 每分鐘：盤中更新報價 + 撮合委託；收盤後讓沒成交的單失效 */
 function onTick() {
+  resetReadMemo_();
   var now = new Date();
   if (!conf('ALWAYS_OPEN') && !isWeekday_(now)) return;
   var hhmm = tpeHHMM_(now);
@@ -1865,6 +1880,7 @@ function onTick() {
 
 /** 每天 15:30：更新股票清單、記錄每個人的總資產 */
 function onDaily() {
+  resetReadMemo_();
   if (!isWeekday_(new Date())) return;
   refreshStockList();
   snapshotEquity();

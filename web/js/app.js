@@ -8,7 +8,7 @@
     user: null, account: null, watchlist: [], quotes: {}, market: null, config: null,
     lastPx: {}, view: null, params: {}, pollAt: 0, busy: false,
     trade: { symbol: localStorage.getItem('twsim-last-symbol') || '', side: 'BUY', type: 'LIMIT', price: '', qty: 1, unit: 'lot' },
-    ordersFilter: 'pending', kRange: 60
+    ordersFilter: 'pending', kRange: 60, openOrders: {}
   };
   var appEl = document.getElementById('app');
 
@@ -70,6 +70,28 @@
       throw err;
     });
   }
+
+  /* ================= 快取：先秀上次的資料，背景再更新 ================= */
+  // 切換分頁時不用等後端（Apps Script 每次要 1–2 秒），畫面會馬上出來，新資料到了再無感替換。
+  var CK = 'twsim-cache-v1';
+  var C = (function () { try { var o = JSON.parse(localStorage.getItem(CK)); return o && o.t && o.t === S.token ? o.d : {}; } catch (e) { return {}; } })();
+  var cTimer = null;
+  function cget(k) { return C[k]; }
+  function cset(k, v) {
+    C[k] = v;
+    clearTimeout(cTimer);
+    cTimer = setTimeout(function () {
+      var keep = {};
+      Object.keys(C).forEach(function (x) { if (x.charAt(0) !== '~') keep[x] = C[x]; }); // ~ 開頭只放記憶體（K 線等大資料）
+      try { localStorage.setItem(CK, JSON.stringify({ t: S.token, d: keep })); } catch (e) { /* 空間不夠就算了 */ }
+    }, 400);
+    return v;
+  }
+  function cclear() { C = {}; try { localStorage.removeItem(CK); } catch (e) {} }
+  /** 呼叫 API 並把結果存進快取 */
+  function capi(k, action, payload) { return api(action, payload).then(function (d) { return cset(k, d); }); }
+  /** 資料沒變就不要重畫，避免輪詢時畫面閃動、展開的項目被收起 */
+  function same(a, b) { try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; } }
 
   /* ================= 版面 ================= */
   function marketPill() {
@@ -175,6 +197,7 @@
       btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>';
       api(reg ? 'register' : 'login', { username: fd.get('username'), password: fd.get('password'), displayName: fd.get('displayName') || '' })
         .then(function (d) {
+          cclear();
           S.token = d.token; S.user = d.user;
           localStorage.setItem('twsim-token', d.token);
           toast(reg ? '歡迎！已存入 ' + fm(S.config ? S.config.initialCash : 1000000) + ' 虛擬幣' : '歡迎回來，' + d.user.displayName, 'ok');
@@ -187,6 +210,7 @@
   function logout(silent) {
     if (S.token && !silent) api('logout').catch(function () {});
     S.token = ''; S.account = null; S.user = null;
+    cclear(); S.watchlist = []; S.missions = null; prefetched = false;
     localStorage.removeItem('twsim-token');
     if (silent) toast('請重新登入', 'err');
     renderAuth('login');
@@ -209,6 +233,14 @@
   function refreshMarket() {
     return api('market').then(function (m) { S.market = m; });
   }
+  /** 首頁載完後，在背景先把其他分頁的資料抓好，點過去就是秒開 */
+  var prefetched = false;
+  function prefetch() {
+    if (prefetched || !S.token) return;
+    prefetched = true;
+    var jobs = [['me', 'me'], ['orders:' + S.ordersFilter, 'orders', { filter: S.ordersFilter, limit: 150 }], ['equity', 'equity'], ['leaderboard', 'leaderboard']];
+    jobs.forEach(function (x, i) { setTimeout(function () { if (S.token) capi(x[0], x[1], x[2]).catch(function () {}); }, 600 + i * 300); });
+  }
 
   /* ================= 自選 ================= */
   function quoteRow(q, sym) {
@@ -230,12 +262,19 @@
 
   var Watch = {
     enter: function () {
+      var old = cget('home');
+      if (old && !S.watchlist.length) applyHome(Object.assign({}, old, { alerts: [] }));
+      if (!S.missions && cget('missions')) S.missions = cget('missions');
       this.render(true);
-      api('home').then(function (d) { applyHome(d); if (S.view === Watch) Watch.render(); }).catch(function (e) { toast(e.message, 'err'); });
-      api('missions').then(function (m) { S.missions = m; if (S.view === Watch) Watch.render(); }).catch(function () {});
+      this.poll().catch(function (e) { toast(e.message, 'err'); }).then(prefetch);
+      capi('missions', 'missions').then(function (m) { var ch = !same(m, S.missions); S.missions = m; if (ch && S.view === Watch) Watch.render(); }).catch(function () {});
     },
     poll: function () {
-      return api('home').then(function (d) { applyHome(d); if (S.view === Watch) Watch.render(); });
+      var before = cget('home');
+      return capi('home', 'home').then(function (d) {
+        applyHome(d);
+        if (S.view === Watch && !same(before, d)) Watch.render();
+      });
     },
     render: function (loading) {
       var rows;
@@ -279,9 +318,9 @@
     sym: '', bars: [], intra: null, info: null, tab: 'intraday',
     enter: function (r) {
       var self = this;
-      this.sym = r.arg; this.bars = []; this.intra = null; this.info = null;
+      this.sym = r.arg; this.bars = cget('~bars:' + r.arg) || []; this.intra = cget('~intra:' + r.arg) || null; this.info = cget('info:' + r.arg) || null;
       this.render();
-      Promise.all([api('quotes', { symbols: this.sym }), api('intraday', { symbol: this.sym }).catch(function () { return { points: [] }; })]).then(function (res) {
+      Promise.all([api('quotes', { symbols: this.sym }), capi('~intra:' + this.sym, 'intraday', { symbol: this.sym }).catch(function () { return { points: [] }; })]).then(function (res) {
         Object.assign(S.quotes, res[0]);
         self.intra = res[1];
         if (S.view !== Stock || self.sym !== r.arg) return;
@@ -289,10 +328,11 @@
         self.render();
       }).catch(function (e) { toast(e.message, 'err'); });
       api('history', { symbol: this.sym, months: 12 }).then(function (h) {
+        cset('~bars:' + r.arg, h.bars || []);
         self.bars = h.bars || [];
         if (S.view === Stock && self.sym === r.arg && self.tab === 'kline' && chart) chart.setData(self.bars, S.kRange);
       }).catch(function () {});
-      api('stockInfo', { symbol: this.sym }).then(function (info) {
+      capi('info:' + this.sym, 'stockInfo', { symbol: this.sym }).then(function (info) {
         self.info = info;
         var el = document.getElementById('stock-info');
         if (S.view === Stock && self.sym === r.arg && el) el.innerHTML = self.infoHtml();
@@ -653,16 +693,19 @@
   var Portfolio = {
     equity: [], missions: null,
     enter: function () {
-      this.render();
       var self = this;
-      Promise.all([api('me'), api('equity'), api('missions').catch(function () { return null; })]).then(function (r) {
+      if (!S.account && cget('me')) S.account = cget('me');
+      this.equity = cget('equity') || this.equity; this.missions = cget('missions') || this.missions;
+      this.render();
+      Promise.all([capi('me', 'me'), capi('equity', 'equity'), capi('missions', 'missions').catch(function () { return null; })]).then(function (r) {
+        var ch = !same(r[0], S.account) || !same(r[1], self.equity) || !same(r[2], self.missions);
         S.account = r[0]; self.equity = r[1]; self.missions = r[2];
-        if (S.view === Portfolio) self.render();
+        if (ch && S.view === Portfolio) self.render();
       }).catch(function (e) { toast(e.message, 'err'); });
     },
     poll: function () {
       var self = this;
-      return api('me').then(function (a) { S.account = a; if (S.view === Portfolio) self.render(); });
+      return capi('me', 'me').then(function (a) { var ch = !same(a, S.account); S.account = a; if (ch && S.view === Portfolio) self.render(); });
     },
     render: function () {
       var a = S.account;
@@ -704,12 +747,14 @@
   /* ================= 委託 ================= */
   var Orders = {
     list: null,
-    enter: function () { this.list = null; this.render(); this.load(); },
+    enter: function () { this.list = cget('orders:' + S.ordersFilter) || null; this.render(); this.load(); },
     load: function () {
-      var self = this;
-      return api('orders', { filter: S.ordersFilter, limit: 150 }).then(function (l) {
+      var self = this, f = S.ordersFilter;
+      return capi('orders:' + f, 'orders', { filter: f, limit: 150 }).then(function (l) {
+        if (f !== S.ordersFilter) return;
+        var ch = !same(l, self.list);
         self.list = l;
-        if (S.view === Orders) self.render();
+        if (ch && S.view === Orders) self.render();
       }).catch(function (e) { toast(e.message, 'err'); });
     },
     poll: function () {
@@ -725,7 +770,7 @@
       var body;
       if (!this.list) body = '<div style="padding:12px">' + '<div class="skeleton" style="height:56px;margin-bottom:8px"></div>'.repeat(4) + '</div>';
       else if (!this.list.length) body = '<div class="empty"><div class="em">📝</div>' + (f === 'pending' ? '沒有委託中的單' : '還沒有交易紀錄') + '</div>';
-      else body = this.list.map(orderRow).join('');
+      else body = '<div class="hint-line">點一下任一筆可以展開看明細</div>' + this.list.map(orderRow).join('');
       layout('orders', seg + body, topbar({ title: '委託 / 成交' }));
     }
   };
@@ -738,21 +783,60 @@
       ? '<div class="num" style="font-weight:700">' + fm(o.amount) + '</div>' +
         (o.pnl !== null && !opening ? '<div class="num ' + cls(o.pnl) + '" style="font-size:12px;margin-top:3px">損益 ' + fsm(o.pnl) + '</div>' : '<div class="muted num" style="font-size:12px;margin-top:3px">費 ' + fm(o.fee) + '</div>')
       : o.status === 'PENDING' ? '<button class="btn sm ghost" data-cancel="' + o.id + '">刪單</button>' : '';
-    return '<div class="orow"><div class="side-tag ' + (buy ? 'buy' : 'sell') + '">' + (o.credit === 'MARGIN' ? '資' : o.credit === 'SHORT' ? '券' : buy ? '買' : '賣') + '</div>' +
-      '<div><div class="t1"><span data-go="stock/' + o.symbol + '">' + esc(o.name) + '</span><span class="muted num" style="font-size:12px">' + o.symbol + '</span><span class="st ' + o.status + '">' + o.statusText + '</span></div>' +
+    var open = !!S.openOrders[o.id];
+    return '<div class="orow ' + (open ? 'open' : '') + '" data-oid="' + o.id + '"><div class="side-tag ' + (buy ? 'buy' : 'sell') + '">' + (o.credit === 'MARGIN' ? '資' : o.credit === 'SHORT' ? '券' : buy ? '買' : '賣') + '</div>' +
+      '<div><div class="t1"><span>' + esc(o.name) + '</span><span class="muted num" style="font-size:12px">' + o.symbol + '</span><span class="st ' + o.status + '">' + o.statusText + '</span></div>' +
       '<div class="t2 num">' + esc(o.label || (buy ? '買進' : '賣出')) + '・' + (o.type === 'MARKET' ? '市價' : '限價') + ' ' + price + ' · ' + lotText(o.shares) + ' · ' + tm(o.status === 'FILLED' ? o.filledAt : o.createdAt) + '</div>' +
       (o.note ? '<div class="t2" style="margin-top:2px">' + esc(o.note) + '</div>' : '') +
       (o.memo ? '<div class="memo-line">📓 ' + esc(o.memo) + '</div>' : '') + '</div>' +
-      '<div class="rt">' + right + '</div></div>';
+      '<div class="rt">' + right + '<div class="chev">' + (open ? '▴' : '▾') + '</div></div>' +
+      (open ? orderDetail(o) : '') + '</div>';
+  }
+
+  function tmFull(ms) {
+    if (!ms) return '--';
+    var d = new Date(ms);
+    return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2);
+  }
+
+  /** 委託展開後的明細 */
+  function orderDetail(o) {
+    var buy = o.side === 'BUY';
+    var filled = o.status === 'FILLED';
+    var opening = o.credit === 'SHORT' ? !buy : buy;
+    var rows = [
+      ['狀態', esc(o.statusText)],
+      ['交易類別', esc(o.label || (buy ? '現股買進' : '現股賣出'))],
+      ['委託方式', (o.type === 'MARKET' ? '市價' : '限價') + (Number(o.shares) < 1000 ? '・零股' : '・整股')],
+      ['委託價', o.type === 'MARKET' ? '市價' : fp(o.limitPrice)],
+      ['委託數量', lotText(o.shares)],
+      ['委託時間', tmFull(o.createdAt)]
+    ];
+    if (filled) {
+      rows.push(['成交價', fp(o.fillPrice)], ['成交時間', tmFull(o.filledAt)], ['成交金額', fm(o.amount)], ['手續費', fm(o.fee)]);
+      if (Number(o.tax)) rows.push(['證交稅', fm(o.tax)]);
+      if (Number(o.interest)) rows.push([o.credit === 'SHORT' ? '借券費' : '融資利息', fm(o.interest)]);
+      if (!o.credit) {
+        var net = buy ? o.amount + o.fee : o.amount - o.fee - (o.tax || 0);
+        rows.push([buy ? '應付金額' : '應收金額', fm(net)]);
+      }
+      if (o.pnl !== null && !opening) rows.push(['實現損益', '<b class="' + cls(o.pnl) + '">' + fsm(o.pnl) + '</b>']);
+    }
+    if (o.tradeDate) rows.push(['交易日', esc(fmtYmd(String(o.tradeDate)))]);
+    rows.push(['委託編號', '<span class="muted">' + esc(o.id) + '</span>']);
+    return '<div class="odetail">' + rows.map(function (r) { return '<div class="k">' + r[0] + '</div><div class="v num">' + r[1] + '</div>'; }).join('') +
+      '<div class="full oacts"><button class="btn sm ghost" data-go="stock/' + o.symbol + '">看個股</button>' +
+      (o.status === 'PENDING' ? '' : '<button class="btn sm ghost" data-go="trade/' + o.symbol + '?side=' + (buy ? 'SELL' : 'BUY') + (o.credit ? '&credit=' + o.credit : '') + '">再' + (buy ? '賣出' : '買進') + '</button>') +
+      '</div></div>';
   }
 
   /* ================= 交易日記 ================= */
   var Journal = {
     list: null,
     enter: function () {
-      this.list = null; this.render();
+      this.list = cget('journal') || null; this.render();
       var self = this;
-      api('journal').then(function (l) { self.list = l; if (S.view === Journal) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
+      capi('journal', 'journal').then(function (l) { var ch = !same(l, self.list); self.list = l; if (ch && S.view === Journal) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
     },
     render: function () {
       var body;
@@ -795,9 +879,10 @@
   var Missions = {
     data: null,
     enter: function () {
+      this.data = cget('missions') || this.data;
       this.render();
       var self = this;
-      api('missions').then(function (d) { self.data = d; if (S.view === Missions) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
+      capi('missions', 'missions').then(function (d) { var ch = !same(d, self.data); self.data = d; if (ch && S.view === Missions) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
     },
     render: function () {
       var d = this.data;
@@ -828,9 +913,10 @@
   var Alerts = {
     data: null,
     enter: function () {
+      this.data = cget('alerts') || this.data;
       this.render();
       var self = this;
-      api('alerts').then(function (d) { self.data = d; Object.assign(S.quotes, d.quotes); if (S.view === Alerts) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
+      capi('alerts', 'alerts').then(function (d) { var ch = !same(d, self.data); self.data = d; Object.assign(S.quotes, d.quotes); if (ch && S.view === Alerts) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
     },
     render: function () {
       var d = this.data;
@@ -890,13 +976,15 @@
   var Rank = {
     data: null, contests: null, tab: 'all',
     enter: function () {
+      this.data = this.data || cget('leaderboard') || null;
+      this.contests = this.contests || cget('contests') || null;
       this.render();
       this.load();
     },
     load: function () {
       var self = this;
-      if (this.tab === 'all') return api('leaderboard').then(function (d) { self.data = d; if (S.view === Rank) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
-      return api('contests').then(function (d) { self.contests = d; if (S.view === Rank) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
+      if (this.tab === 'all') return capi('leaderboard', 'leaderboard').then(function (d) { var ch = !same(d, self.data); self.data = d; if (ch && S.view === Rank) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
+      return capi('contests', 'contests').then(function (d) { var ch = !same(d, self.contests); self.contests = d; if (ch && S.view === Rank) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
     },
     poll: function () { return this.load(); },
     render: function () {
@@ -968,10 +1056,10 @@
 
   var Contest = {
     data: null, id: '',
-    enter: function (r) { this.id = r.arg; this.data = null; this.render(); this.load(); },
+    enter: function (r) { this.id = r.arg; this.data = cget('contest:' + r.arg) || null; this.render(); this.load(); },
     load: function () {
-      var self = this;
-      return api('contestBoard', { id: this.id }).then(function (d) { self.data = d; if (S.view === Contest) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
+      var self = this, id = this.id;
+      return capi('contest:' + id, 'contestBoard', { id: id }).then(function (d) { if (id !== self.id) return; var ch = !same(d, self.data); self.data = d; if (ch && S.view === Contest) self.render(); }).catch(function (e) { toast(e.message, 'err'); });
     },
     poll: function () { return this.load(); },
     render: function () {
@@ -1200,6 +1288,14 @@
       d.disabled = true;
       api('cancel', { id: d.dataset.cancel }).then(function () { toast('已刪單', 'ok'); Orders.load(); api('me').then(function (acc) { S.account = acc; }); })
         .catch(function (err) { toast(err.message, 'err'); d.disabled = false; });
+      return;
+    }
+    if ((d = t.closest('[data-oid]')) && !t.closest('.odetail')) {
+      var oid = d.dataset.oid;
+      if (S.openOrders[oid]) delete S.openOrders[oid]; else S.openOrders[oid] = 1;
+      var o = (Orders.list || []).filter(function (x) { return x.id === oid; })[0];
+      if (o) { var tmp = document.createElement('div'); tmp.innerHTML = orderRow(o); d.replaceWith(tmp.firstChild); }
+      return;
     }
   });
 
