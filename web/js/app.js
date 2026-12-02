@@ -1907,9 +1907,30 @@
   }, 1000);
 
   /* ================= 啟動 ================= */
-  api('config').then(function (c) { S.config = c; S.oldBackend = c.marginRatio === undefined; if (S.oldBackend) S.trade.credit = ''; }).catch(function () {}).then(function () {
-    S.pollAt = Date.now();
-    refreshMarket().catch(function () {});
-    route();
+  // 設定很少變：有上次的就先用，畫面不用等它；同時在背景更新
+  function applyConfig(c) { S.config = c; S.oldBackend = c.marginRatio === undefined; if (S.oldBackend) S.trade.credit = ''; }
+  var savedCfg = null;
+  try { savedCfg = JSON.parse(localStorage.getItem('twsim-config')); } catch (e) {}
+  var cfgReq = api('config').then(function (c) {
+    var changed = !same(c, savedCfg);
+    applyConfig(c);
+    try { localStorage.setItem('twsim-config', JSON.stringify(c)); } catch (e) {}
+    return changed;
   });
+  function start() {
+    S.pollAt = Date.now();
+    if (!S.token || parseHash().name !== 'watch') refreshMarket().catch(function () {}); // 自選頁的 home 已經包含大盤
+    route();
+  }
+  if (savedCfg) {
+    applyConfig(savedCfg);
+    start();
+    cfgReq.then(function (changed) { if (changed && S.view && S.view.render && S.view !== Trade) S.view.render(); }).catch(function () {});
+  } else {
+    cfgReq.catch(function () {}).then(start);
+  }
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+  }
 })();

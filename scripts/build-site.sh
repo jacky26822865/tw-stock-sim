@@ -10,4 +10,7 @@ cp gas/*.js _site/gas/
 if [ -n "${API_URL:-}" ]; then
   sed -i.bak "s#API_URL: ''#API_URL: '${API_URL}'#" _site/config.js && rm -f _site/config.js.bak
 fi
+# 每次部署換一個快取版本，手機才會換成新檔案
+VER="$(git rev-parse --short HEAD 2>/dev/null || date +%s)-$(date +%s)"
+sed -i.bak "s#__VERSION__#${VER}#" _site/sw.js && rm -f _site/sw.js.bak
 echo "site built in _site/"
