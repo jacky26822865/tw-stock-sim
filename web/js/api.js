@@ -8,7 +8,7 @@
   var cfg = window.APP_CONFIG || {};
   var params = new URLSearchParams(location.search);
   var demo = params.has('demo') || !cfg.API_URL;
-  var GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Setup.js'];
+  var GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Social.js', 'Setup.js'];
   var DEMO_KEY = 'twsim-demo-db-v1';
   var ready = null;
 
@@ -29,6 +29,7 @@
         save: debounce(function (store) { try { localStorage.setItem(DEMO_KEY, JSON.stringify(store)); } catch (e) { /* 滿了就算了 */ } }, 200)
       });
       env._store.props.ALWAYS_OPEN = 'true';
+      env._seedIntraday();
       Object.keys(env).forEach(function (k) { if (k.charAt(0) !== '_') window[k] = env[k]; });
       return GAS_FILES.reduce(function (p, f) { return p.then(function () { return loadScript('gas/' + f); }); }, Promise.resolve());
     }).then(function () {
@@ -36,6 +37,8 @@
       if (!stocks || stocks.getLastRow() < 2) window.refreshStockList();
       var users = window.SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Users');
       if (!users || users.getLastRow() < 2) seedBots();
+      // 示範模式沒有 Apps Script 觸發器：在瀏覽器裡每 20 秒跑一次（撮合限價單、到價通知、斷頭檢查）
+      setInterval(function () { try { window.onTick(); } catch (e) { console.warn(e); } }, 20000);
     });
   }
 

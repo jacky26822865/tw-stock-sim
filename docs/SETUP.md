@@ -23,9 +23,8 @@
 
 ### 方法 A：手動複製（最簡單）
 
-1. 編輯器左邊 **檔案** 旁邊的「＋」→ **指令碼**，依序建立這 7 個檔案（名稱不用加 `.gs`）：
-   `Config`、`Util`、`Db`、`Market`、`Trade`、`Api`、`Setup`
-2. 打開 repo 裡 `gas/` 資料夾對應的 `.js` 檔，**全部內容**複製貼上到同名檔案。預設的 `程式碼.gs` 可以刪掉。
+1. 打開 repo 裡的 [`dist/apps-script-all-in-one.js`](../dist/apps-script-all-in-one.js)（所有後端程式合併成的一個檔案），按右上角的複製按鈕。
+2. 回到 Apps Script 編輯器，把預設的 `程式碼.gs` 內容**全部刪掉**，貼上剛剛複製的內容。
 3. 左邊齒輪 **專案設定** → 勾選「**在編輯器中顯示『appsscript.json』資訊清單檔案**」。
 4. 回到編輯器，打開 `appsscript.json`，用 repo 裡 `gas/appsscript.json` 的內容整個取代。
 5. 按 💾 儲存。
@@ -47,10 +46,10 @@ clasp push                                    # 把 gas/ 推上去
 1. 編輯器上方的函式下拉選單選 **`setup`**，按 **▶ 執行**。
 2. 第一次會要求授權：**審查權限 → 選你的帳號 → 進階 → 前往「模擬股市後端」（不安全）→ 允許**。
    （這是你自己寫的程式所以 Google 沒有驗證過，屬於正常狀況。）
-3. 執行完成後回到試算表，會看到 `Users`、`Holdings`、`Orders`、`Quotes`、`Stocks`、`Watchlist`、`Equity` 七個分頁，`Stocks` 裡有上市櫃股票清單。
+3. 執行完成後回到試算表，會看到 `Users`、`Holdings`、`Orders`、`Quotes`、`Stocks`、`Watchlist`、`Equity`、`Alerts`、`Contests`、`ContestMembers` 十個分頁，`Stocks` 裡有上市櫃股票清單。
 4. 這一步也裝好了兩個觸發器（左邊 ⏰ **觸發條件** 可以看到）：
-   - `onTick`：每分鐘一次，盤中更新報價、撮合限價單，收盤後讓沒成交的單失效
-   - `onDaily`：每天 15:30，更新股票清單、記錄每個人的總資產（資產走勢圖用）
+   - `onTick`：每分鐘一次，盤中更新報價、撮合限價單、檢查到價通知與融資融券維持率，收盤後讓沒成交的單失效
+   - `onDaily`：每天 15:30，更新股票清單與本益比 / 殖利率、記錄每個人的總資產、結算到期的比賽
 
 > 如果 `Stocks` 是空的，通常是證交所當下沒回應，不影響使用；當天 15:30 觸發器會再抓一次，也可以在試算表選單 **模擬股市 → 立即更新股票清單** 手動執行。
 
@@ -93,6 +92,18 @@ clasp push                                    # 把 gas/ 推上去
 
 ---
 
+## 從舊版更新（已經在用的人看這裡）
+
+新版本加了交易日記、融資融券、到價通知、比賽模式等功能。**原本的帳號、持股、交易紀錄都會保留**，試算表會自動補上新的欄位和分頁。
+
+1. 打開 Apps Script 編輯器，把左邊**所有 `.gs` 檔案刪掉**（點檔名旁的 ⋮ → 刪除），只留一個 `程式碼.gs`（沒有就新增一個）。
+2. 把 [`dist/apps-script-all-in-one.js`](../dist/apps-script-all-in-one.js) 的全部內容貼進 `程式碼.gs`。
+3. `appsscript.json` 也換成 repo 裡 [`gas/appsscript.json`](../gas/appsscript.json) 的最新內容（新增了寄信權限）。
+4. 上方函式選單選 **`setup`** → 執行。因為多了「寄信」權限，會再跳一次授權畫面，照第 2-1 步允許。
+5. **部署 → 管理部署作業 → ✏️ 編輯 → 版本選「新版本」→ 部署**。網址不變，網站不用改。
+
+> 到價通知要寄信的話，使用者要在 App 右上角帳戶裡填 Email。錯誤通知信會寄給部署者本人（也可以設定指令碼屬性 `ADMIN_EMAIL`）。
+
 ## 調整參數
 
 在 Apps Script 的 **專案設定 → 指令碼屬性** 新增同名屬性就能覆寫預設值（值用 JSON 寫法）：
@@ -106,12 +117,18 @@ clasp push                                    # 把 gas/ 推上去
 | `ALWAYS_OPEN` | `false` | `true` = 不管幾點都能成交（晚上想練習時用，用的是最後一筆價格） |
 | `QUOTE_TTL_SEC` | `15` | 報價快取秒數 |
 | `DEFAULT_WATCH` | 12 檔熱門股 | 新帳號的預設自選股，例如 `["2330","0050"]` |
+| `MARGIN_RATIO` | `0.6` | 融資成數（借 6 成） |
+| `MARGIN_RATE` | `0.0645` | 融資年利率 |
+| `SHORT_DEPOSIT` | `0.9` | 融券保證金成數 |
+| `MAINT_FORCE` | `1.2` | 維持率低於多少強制平倉 |
+| `ADMIN_EMAIL` | 部署者本人 | 錯誤通知信寄給誰 |
+| `SEND_EMAIL` | `true` | `false` = 不寄任何信 |
 
 ## 之後怎麼更新
 
 - **前端**：改 `web/` 後 push 到 main，GitHub Actions 會自動測試並部署。
 - **後端**：
-  - 手動：把改過的檔案貼回 Apps Script，再「管理部署作業 → 編輯 → 新版本」。
+  - 手動：執行 `npm run bundle`，把 `dist/apps-script-all-in-one.js` 貼回 Apps Script，再「管理部署作業 → 編輯 → 新版本」。
   - 自動（選用）：設定好下面這些，push `gas/` 的修改就會自動推上 Apps Script 並更新部署：
     - Secret `CLASPRC_JSON`：電腦上 `clasp login` 後 `~/.clasprc.json` 的內容
     - Variable `SCRIPT_ID`：Apps Script 的指令碼 ID

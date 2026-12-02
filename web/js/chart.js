@@ -212,5 +212,73 @@
     ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x(points.length - 1), y(last), 3.5, 0, Math.PI * 2); ctx.fill();
   }
 
-  window.Charts = { Candle: Candle, drawLine: drawLine, colors: C };
+  /** 當日走勢：data = { points: [[HHMM, 價, 累計量]], prevClose, limitUp, limitDown } */
+  function drawIntraday(canvas, data) {
+    var s = setup(canvas), ctx = s.ctx, w = s.w, h = s.h;
+    var pts = (data && data.points) || [];
+    var prev = data && data.prevClose;
+    if (!pts.length || !prev) {
+      ctx.fillStyle = C.axis; ctx.font = '13px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(data ? '今天還沒有走勢資料（開盤後每分鐘記錄一次）' : '載入中…', w / 2, h / 2);
+      return;
+    }
+    var mins = function (hhmm) { return Math.floor(hhmm / 100) * 60 + hhmm % 100; };
+    var t0 = Math.min(540, mins(pts[0][0])), t1 = Math.max(810, mins(pts[pts.length - 1][0]));
+    var right = 46, left = 4, top = 10, volH = Math.round(h * 0.18), gap = 18;
+    var priceH = h - volH - gap - top - 4;
+    var lo = prev, hi = prev, vmax = 1;
+    var vols = pts.map(function (p, i) { return Math.max(0, p[2] - (i ? pts[i - 1][2] : p[2])); });
+    pts.forEach(function (p, i) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); vmax = Math.max(vmax, vols[i]); });
+    // 以昨收為中心上下對稱，看得出漲跌幅
+    var span = Math.max(hi - prev, prev - lo, prev * 0.005) * 1.15;
+    lo = prev - span; hi = prev + span;
+    var x = function (hhmm) { return left + (mins(hhmm) - t0) / (t1 - t0 || 1) * (w - left - right); };
+    var y = function (v) { return top + (hi - v) / (hi - lo) * priceH; };
+    var volTop = top + priceH + gap;
+
+    ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    [hi, prev + span / 2, prev, prev - span / 2, lo].forEach(function (v, i) {
+      var yy = Math.round(y(v)) + 0.5;
+      ctx.strokeStyle = C.grid; ctx.setLineDash(i === 2 ? [4, 4] : []);
+      if (i === 2) ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(w - right, yy); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = v > prev + 1e-9 ? C.up : v < prev - 1e-9 ? C.down : C.axis;
+      ctx.fillText(((v - prev) / prev * 100).toFixed(1) + '%', w - right + 4, yy);
+    });
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = C.axis;
+    [900, 1000, 1100, 1200, 1300].forEach(function (t) {
+      if (mins(t) < t0 || mins(t) > t1) return;
+      var xx = Math.round(x(t)) + 0.5;
+      ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(xx, top); ctx.lineTo(xx, volTop + volH); ctx.stroke();
+      ctx.fillText((t / 100) + ':00', xx, top + priceH + 3);
+    });
+    var last = pts[pts.length - 1][1];
+    var col = last > prev ? C.up : last < prev ? C.down : C.flat;
+    var grad = ctx.createLinearGradient(0, top, 0, top + priceH);
+    grad.addColorStop(0, last >= prev ? 'rgba(246,70,93,0.28)' : 'rgba(14,203,129,0.05)');
+    grad.addColorStop(1, last >= prev ? 'rgba(246,70,93,0.02)' : 'rgba(14,203,129,0.28)');
+    ctx.beginPath();
+    pts.forEach(function (p, i) { if (i) ctx.lineTo(x(p[0]), y(p[1])); else ctx.moveTo(x(p[0]), y(p[1])); });
+    ctx.lineTo(x(pts[pts.length - 1][0]), y(prev)); ctx.lineTo(x(pts[0][0]), y(prev)); ctx.closePath();
+    ctx.fillStyle = grad; ctx.fill();
+    ctx.beginPath();
+    pts.forEach(function (p, i) { if (i) ctx.lineTo(x(p[0]), y(p[1])); else ctx.moveTo(x(p[0]), y(p[1])); });
+    ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.stroke(); ctx.lineWidth = 1;
+    var lx = x(pts[pts.length - 1][0]), ly = y(last);
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(lx, ly, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(lx, ly, 7, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+    var bw = Math.max(1, (w - left - right) / (t1 - t0) * 0.7);
+    pts.forEach(function (p, i) {
+      if (!vols[i]) return;
+      var c2 = i && p[1] < pts[i - 1][1] ? C.down : C.up;
+      ctx.fillStyle = c2; ctx.globalAlpha = 0.55;
+      var vh = vols[i] / vmax * volH;
+      ctx.fillRect(x(p[0]) - bw / 2, volTop + volH - vh, bw, vh);
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  window.Charts = { Candle: Candle, drawLine: drawLine, drawIntraday: drawIntraday, colors: C };
 })();

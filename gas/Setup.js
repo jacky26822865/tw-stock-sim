@@ -25,6 +25,9 @@ function onTick() {
   if (conf('ALWAYS_OPEN') || (hhmm >= 900 && hhmm <= 1332)) {
     refreshActiveQuotes_();
     matchPendingOrders();
+    forceLiquidate();
+    checkAlerts_();
+    if (!conf('ALWAYS_OPEN') && hhmm >= 910) checkHealth_();
   }
   if (!conf('ALWAYS_OPEN') && hhmm >= 1335 && hhmm <= 1345) {
     var props = PropertiesService.getScriptProperties();
@@ -41,6 +44,24 @@ function onDaily() {
   if (!isWeekday_(new Date())) return;
   refreshStockList();
   snapshotEquity();
+  finalizeContests();
+}
+
+/** 證交所連續抓不到資料時寄信通知管理者（一天最多一封） */
+function checkHealth_() {
+  var cache = CacheService.getScriptCache();
+  var fails = num_(cache.get('misfail'));
+  if (fails < 5) return;
+  var props = PropertiesService.getScriptProperties();
+  var today = tpeDate_();
+  if (props.getProperty('lastHealthMail') === today) return;
+  var to = conf('ADMIN_EMAIL');
+  if (!to) { try { to = Session.getEffectiveUser().getEmail(); } catch (e) { to = ''; } }
+  if (sendMail_(to, '【模擬股市】證交所報價連續 ' + fails + ' 次抓取失敗',
+    '盤中向證交所抓報價已經連續失敗 ' + fails + ' 次，網站會暫時用前一筆價格。\n\n最後的錯誤：' + (cache.get('misfail_err') || '未知') +
+    '\n\n通常過一陣子會自己恢復；若持續發生，可以到 Apps Script 的「執行項目」查看詳細紀錄。')) {
+    props.setProperty('lastHealthMail', today);
+  }
 }
 
 /** 把有人持有 / 自選 / 委託中的股票報價更新進 Quotes */
@@ -49,6 +70,7 @@ function refreshActiveQuotes_() {
   T('Holdings').all().forEach(function (h) { syms.push(h.symbol); });
   T('Watchlist').all().forEach(function (w) { syms.push(w.symbol); });
   T('Orders').filter(function (o) { return o.status === 'PENDING'; }).forEach(function (o) { syms.push(o.symbol); });
+  T('Alerts').filter(function (a) { return a.status === 'ACTIVE'; }).forEach(function (a) { syms.push(a.symbol); });
   syms = uniq_(syms).slice(0, 400);
   if (syms.length) getQuotes(syms, true);
   CacheService.getScriptCache().remove('leaderboard');

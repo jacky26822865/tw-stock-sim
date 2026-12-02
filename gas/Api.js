@@ -30,9 +30,14 @@ var PUBLIC_ACTIONS = {
   search: function (p) { return searchStocks(p.q); },
   history: function (p) { return getHistory(String(p.symbol), num_(p.months) || 6); },
   leaderboard: function () { return leaderboard_(); },
+  intraday: function (p) { return getIntraday(String(p.symbol)); },
+  stockInfo: function (p) { return getStockInfo(String(p.symbol)); },
+  profile: function (p) { return profile_(String(p.userId)); },
   config: function () {
     return { initialCash: conf('INITIAL_CASH'), feeRate: conf('FEE_RATE'), feeDiscount: conf('FEE_DISCOUNT'), minFee: conf('MIN_FEE'),
-      minFeeOdd: conf('MIN_FEE_ODD'), taxRate: conf('TAX_RATE'), taxRateEtf: conf('TAX_RATE_ETF'), alwaysOpen: !!conf('ALWAYS_OPEN') };
+      minFeeOdd: conf('MIN_FEE_ODD'), taxRate: conf('TAX_RATE'), taxRateEtf: conf('TAX_RATE_ETF'), alwaysOpen: !!conf('ALWAYS_OPEN'),
+      daytradeTax: conf('DAYTRADE_TAX'), marginRatio: conf('MARGIN_RATIO'), marginRate: conf('MARGIN_RATE'), shortDeposit: conf('SHORT_DEPOSIT'),
+      shortFeeRate: conf('SHORT_FEE_RATE'), maintCall: conf('MAINT_CALL'), maintForce: conf('MAINT_FORCE') };
   }
 };
 
@@ -40,8 +45,23 @@ var AUTH_ACTIONS = {
   me: function (u) { return account_(u); },
   home: function (u) {
     var wl = watchSymbols_(u.id);
-    return { account: account_(u), watchlist: wl, quotes: getQuotes(wl), market: { status: marketStatus(), indices: getIndices() } };
+    var quotes = getQuotes(wl);
+    checkAlerts_(u.id);
+    return { account: account_(u), watchlist: wl, quotes: quotes, market: { status: marketStatus(), indices: getIndices() }, alerts: unseenAlerts_(u.id) };
   },
+  journal: function (u) { return journal_(u); },
+  memo: function (u, p) { return setMemo_(u, String(p.id), p.memo); },
+  missions: function (u) { return missions_(u); },
+  alerts: function (u) { return listAlerts_(u); },
+  alertAdd: function (u, p) { return addAlert_(u, p); },
+  alertRemove: function (u, p) { return removeAlert_(u, String(p.id)); },
+  alertSeen: function (u) { return markAlertsSeen_(u); },
+  settings: function (u, p) { return saveSettings_(u, p); },
+  contests: function (u) { return myContests_(u); },
+  contestCreate: function (u, p) { return createContest_(u, p); },
+  contestJoin: function (u, p) { return joinContest_(u, String(p.code)); },
+  contestLeave: function (u, p) { return leaveContest_(u, String(p.id)); },
+  contestBoard: function (u, p) { return contestBoard_(String(p.id), u); },
   order: function (u, p) { return placeOrder(u, p); },
   cancel: function (u, p) { return cancelOrder(u, String(p.id)); },
   orders: function (u, p) { return listOrders_(u, p); },
@@ -138,10 +158,11 @@ function auth_(token) {
 }
 
 function publicUser_(u) {
-  return { id: u.id, username: u.username, displayName: u.displayName, createdAt: num_(u.createdAt), resets: num_(u.resets) };
+  return { id: u.id, username: u.username, displayName: u.displayName, createdAt: num_(u.createdAt), resets: num_(u.resets), email: u.email || '' };
 }
 
 function resetAccount_(u) {
+  if (activeContestIds_(u.id).length) fail_('你正在參加比賽，比賽結束前不能重置帳戶（可以先退出比賽）');
   withLock_(function () {
     var users = T('Users');
     var me = users.find(function (x) { return x.id === u.id; });
@@ -162,38 +183,67 @@ function resetAccount_(u) {
 
 /* ---------- 帳戶 / 庫存 ---------- */
 
+/** 一個部位對總資產的貢獻：現股 = 市值；融資 = 市值 - 融資金額；融券 = 保證金 + 賣出收入 - 目前市值 */
+function holdingNet_(h, price) {
+  var value = Math.round(price * num_(h.shares));
+  var k = holdKind_(h);
+  if (k === 'MARGIN') return value - num_(h.loan);
+  if (k === 'SHORT') return num_(h.collateral) + num_(h.cost) - value;
+  return value;
+}
+
+function equityOf_(u, holds, quotes) {
+  var eq = num_(u.cash);
+  holds.forEach(function (h) { if (h.userId === u.id) eq += holdingNet_(h, num_((quotes[h.symbol] || {}).price)); });
+  return eq;
+}
+
 function account_(u) {
   var holds = T('Holdings').filter(function (h) { return h.userId === u.id; });
   var orders = T('Orders').all();
   var res = reserved_(u.id, orders);
   var quotes = getQuotes(holds.map(function (h) { return h.symbol; }));
-  var marketValue = 0, cost = 0, todayPnl = 0;
+  var marketValue = 0, cost = 0, net = 0, now = Date.now();
   var positions = holds.map(function (h) {
     var q = quotes[h.symbol] || {};
+    var kind = holdKind_(h);
     var shares = num_(h.shares), price = num_(q.price), c = num_(h.cost);
     var value = Math.round(price * shares);
-    // 未實現損益要扣掉賣出時的手續費與證交稅，跟券商 App 顯示一致
-    var sellCost = price ? calcFee_(value, shares) + calcTax_(value, h.symbol) : 0;
-    var pnl = price ? value - sellCost - c : 0;
-    marketValue += value; cost += c;
+    var fee = price ? calcFee_(value, shares) : 0;
+    var pnl = 0, interest = 0;
+    // 未實現損益要扣掉平倉時的手續費、稅、利息，跟券商 App 顯示一致
+    if (kind === 'SHORT') pnl = price ? c - (value + fee) : 0;
+    else if (kind === 'MARGIN') {
+      interest = Math.round(num_(h.loan) * conf('MARGIN_RATE') * interestDays_(h.openedAt, now) / 365);
+      pnl = price ? value - fee - calcTax_(value, h.symbol) - num_(h.loan) - interest - c : 0;
+    } else pnl = price ? value - fee - calcTax_(value, h.symbol) - c : 0;
+    var m = maintenance_(h, price);
+    marketValue += kind === 'SHORT' ? 0 : value;
+    cost += c;
+    net += holdingNet_(h, price);
+    var basis = kind === 'SHORT' ? num_(h.collateral) : c;
     return {
-      symbol: h.symbol, name: h.name || q.name || '', shares: shares, cost: c, avgCost: shares ? Math.round(c / shares * 100) / 100 : 0,
+      symbol: h.symbol, name: h.name || q.name || '', kind: kind, shares: shares, cost: c,
+      avgCost: shares ? Math.round((kind === 'MARGIN' ? c + num_(h.loan) : c) / shares * 100) / 100 : 0,
       price: price, change: q.change || 0, changePct: q.changePct || 0, value: value, pnl: pnl,
-      pnlPct: c ? Math.round(pnl / c * 10000) / 100 : 0, reservedShares: res.shares[h.symbol] || 0
+      pnlPct: basis ? Math.round(pnl / basis * 10000) / 100 : 0, reservedShares: res.shares[h.symbol + ':' + kind] || 0,
+      loan: num_(h.loan), collateral: num_(h.collateral), interest: interest,
+      maintenance: m === null ? null : Math.round(m * 1000) / 10,
+      warning: m !== null && m < conf('MAINT_CALL'), openedAt: num_(h.openedAt || h.updatedAt)
     };
   });
   positions.sort(function (a, b) { return b.value - a.value; });
-  todayPnl = todayPnl_(u.id, holds, orders, quotes);
   var realized = 0;
-  orders.forEach(function (o) { if (o.userId === u.id && o.status === 'FILLED' && o.side === 'SELL') realized += num_(o.pnl); });
+  orders.forEach(function (o) { if (o.userId === u.id && o.status === 'FILLED' && !isOpening_(o)) realized += num_(o.pnl); });
   var cash = num_(u.cash);
-  var equity = cash + marketValue;
+  var equity = cash + net;
   var initial = conf('INITIAL_CASH');
   return {
     user: publicUser_(u), cash: cash, availableCash: Math.max(cash - res.cash, 0), reservedCash: res.cash,
-    marketValue: marketValue, cost: cost, equity: equity, unrealized: positions.reduce(function (s, p) { return s + p.pnl; }, 0),
-    realized: realized, todayPnl: todayPnl, roi: Math.round((equity - initial) / initial * 10000) / 100, initialCash: initial,
-    positions: positions, pendingCount: orders.filter(function (o) { return o.userId === u.id && o.status === 'PENDING'; }).length
+    marketValue: marketValue, net: net, cost: cost, equity: equity, unrealized: positions.reduce(function (s, p) { return s + p.pnl; }, 0),
+    realized: realized, todayPnl: todayPnl_(u.id, holds, orders, quotes), roi: Math.round((equity - initial) / initial * 10000) / 100, initialCash: initial,
+    positions: positions, pendingCount: orders.filter(function (o) { return o.userId === u.id && o.status === 'PENDING'; }).length,
+    hasWarning: positions.some(function (p) { return p.warning; })
   };
 }
 
@@ -206,9 +256,15 @@ function todayPnl_(userId, holds, orders, quotes) {
   var startOfDay = Date.parse(today.slice(0, 4) + '-' + today.slice(4, 6) + '-' + today.slice(6, 8) + 'T00:00:00+08:00');
   var agg = {};
   var get = function (sym) { return agg[sym] || (agg[sym] = { held: 0, bq: 0, bv: 0, sq: 0, sv: 0 }); };
-  holds.forEach(function (h) { get(h.symbol).held = num_(h.shares); });
+  var extra = 0;
+  holds.forEach(function (h) {
+    var k = holdKind_(h);
+    if (k === 'CASH') { get(h.symbol).held = num_(h.shares); return; }
+    var q = quotes[h.symbol] || {};
+    if (q.prevClose && num_(h.openedAt) < startOfDay) extra += (k === 'SHORT' ? -1 : 1) * (num_(q.price) - q.prevClose) * num_(h.shares);
+  });
   orders.forEach(function (o) {
-    if (o.userId !== userId || o.status !== 'FILLED' || num_(o.filledAt) < startOfDay) return;
+    if (o.userId !== userId || o.status !== 'FILLED' || num_(o.filledAt) < startOfDay || kindOf_(o) !== 'CASH') return;
     var a = get(o.symbol), sh = num_(o.shares), fp = num_(o.fillPrice);
     if (o.side === 'BUY') { a.bq += sh; a.bv += sh * fp; } else { a.sq += sh; a.sv += sh * fp; }
   });
@@ -223,7 +279,7 @@ function todayPnl_(userId, holds, orders, quotes) {
     pnl += (price - prev) * (atOpen - soldOpen) + (avgSell - prev) * soldOpen;
     pnl += (price - avgBuy) * (a.bq - soldToday) + (avgSell - avgBuy) * soldToday;
   });
-  return Math.round(pnl);
+  return Math.round(pnl + extra);
 }
 
 function listOrders_(u, p) {
@@ -277,10 +333,8 @@ function leaderboard_() {
   var quotes = getQuotes(holds.map(function (h) { return h.symbol; }));
   var initial = conf('INITIAL_CASH');
   var rows = users.map(function (u) {
-    var mv = 0;
-    holds.forEach(function (h) { if (h.userId === u.id) mv += Math.round(num_((quotes[h.symbol] || {}).price) * num_(h.shares)); });
-    var equity = num_(u.cash) + mv;
-    return { displayName: u.displayName || u.username, equity: equity, roi: Math.round((equity - initial) / initial * 10000) / 100, resets: num_(u.resets) };
+    var equity = equityOf_(u, holds, quotes);
+    return { userId: u.id, displayName: u.displayName || u.username, equity: equity, roi: Math.round((equity - initial) / initial * 10000) / 100, resets: num_(u.resets) };
   });
   rows.sort(function (a, b) { return b.equity - a.equity; });
   rows = rows.slice(0, 100).map(function (r, i) { r.rank = i + 1; return r; });
@@ -309,10 +363,6 @@ function snapshotEquity() {
   withLock_(function () {
     var eq = T('Equity');
     eq.removeAll(eq.filter(function (e) { return e.date === today; }));
-    users.forEach(function (u) {
-      var mv = 0;
-      holds.forEach(function (h) { if (h.userId === u.id) mv += Math.round(num_((quotes[h.symbol] || {}).price) * num_(h.shares)); });
-      eq.insert({ date: today, userId: u.id, equity: num_(u.cash) + mv });
-    });
+    users.forEach(function (u) { eq.insert({ date: today, userId: u.id, equity: equityOf_(u, holds, quotes) }); });
   });
 }

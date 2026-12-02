@@ -5,6 +5,25 @@ var TWSE_ALL_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL'
 var TPEX_ALL_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes';
 var TWSE_DAY_URL = 'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY';
 var TPEX_DAY_URL = 'https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingStock';
+var TWSE_PE_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL';
+var TPEX_PE_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis';
+var TWSE_CO_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L';
+var TPEX_CO_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_O';
+
+var INDUSTRY = { '01': '水泥工業', '02': '食品工業', '03': '塑膠工業', '04': '紡織纖維', '05': '電機機械', '06': '電器電纜',
+  '08': '玻璃陶瓷', '09': '造紙工業', '10': '鋼鐵工業', '11': '橡膠工業', '12': '汽車工業', '14': '建材營造', '15': '航運業',
+  '16': '觀光餐旅', '17': '金融保險', '18': '貿易百貨', '19': '綜合', '20': '其他', '21': '化學工業', '22': '生技醫療',
+  '23': '油電燃氣', '24': '半導體業', '25': '電腦及週邊設備業', '26': '光電業', '27': '通信網路業', '28': '電子零組件業',
+  '29': '電子通路業', '30': '資訊服務業', '31': '其他電子業', '32': '文化創意業', '33': '農業科技業', '34': '電子商務',
+  '35': '綠能環保', '36': '數位雲端', '37': '運動休閒', '38': '居家生活' };
+
+function fetchJson_(url) {
+  try {
+    var r = UrlFetchApp.fetch(url, FETCH_OPTS);
+    if (r.getResponseCode() !== 200) return null;
+    return JSON.parse(r.getContentText());
+  } catch (e) { console.warn('fetch failed', url, e); return null; }
+}
 
 var FETCH_OPTS = { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0 (tw-stock-sim)', 'Accept': 'application/json' } };
 
@@ -53,6 +72,29 @@ function refreshStockList() {
       });
     }
   } catch (e) { console.warn('TPEx list failed', e); }
+  // 本益比、殖利率、股價淨值比、產業別
+  var extra = {};
+  var ex = function (code) { return extra[code] || (extra[code] = {}); };
+  (fetchJson_(TWSE_PE_URL) || []).forEach(function (x) {
+    if (!x.Code) return;
+    var e = ex(x.Code); e.pe = num_(x.PEratio); e.yield = num_(x.DividendYield); e.pb = num_(x.PBratio);
+  });
+  (fetchJson_(TPEX_PE_URL) || []).forEach(function (x) {
+    var c = x.SecuritiesCompanyCode;
+    if (!c) return;
+    var e = ex(c); e.pe = num_(x.PriceEarningRatio); e.yield = num_(x.YieldRatio); e.pb = num_(x.PriceBookRatio);
+  });
+  [TWSE_CO_URL, TPEX_CO_URL].forEach(function (url) {
+    (fetchJson_(url) || []).forEach(function (x) {
+      var c = x['公司代號'], ind = x['產業別'];
+      if (c && ind) ex(String(c).trim()).industry = INDUSTRY[pad2_(+ind)] || String(ind);
+    });
+  });
+  rows.forEach(function (r) {
+    var e = extra[r.symbol] || {};
+    r.industry = isEtf_(r.symbol) ? 'ETF' : (e.industry || '');
+    r.pe = e.pe || ''; r.yield = e.yield || ''; r.pb = e.pb || '';
+  });
   // 某個市場抓失敗時保留舊資料，不要把清單洗掉
   var got = {};
   rows.forEach(function (r) { got[r.market] = true; });
@@ -117,10 +159,11 @@ function misFetch_(channels) {
     var url = MIS_URL + '?json=1&delay=0&_=' + Date.now() + '&ex_ch=' + encodeURIComponent(chunk.join('|'));
     try {
       var res = UrlFetchApp.fetch(url, FETCH_OPTS);
-      if (res.getResponseCode() !== 200) continue;
+      if (res.getResponseCode() !== 200) { noteFetch_(false, 'HTTP ' + res.getResponseCode()); continue; }
       var body = JSON.parse(res.getContentText());
       (body.msgArray || []).forEach(function (m) { if (m.c) out.push(m); });
-    } catch (e) { console.warn('mis fetch failed', e); }
+      noteFetch_(true);
+    } catch (e) { console.warn('mis fetch failed', e); noteFetch_(false, String(e && e.message || e)); }
   }
   return out;
 }
@@ -151,6 +194,7 @@ function getQuotes(symbols, force) {
       else { channels.push('tse_' + s + '.tw'); channels.push('otc_' + s + '.tw'); }
     });
     var fetched = misFetch_(channels).map(parseMis_);
+    if (fetched.length && (status.open || conf('ALWAYS_OPEN'))) recordIntraday_(fetched);
     if (!fetched.length) {
       // mis 抓不到：退回 Stocks 分頁的收盤價，至少有價格可用
       stale.forEach(function (s) {
@@ -309,4 +353,74 @@ function uniq_(arr) {
   var seen = {}, out = [];
   arr.forEach(function (x) { if (!seen[x]) { seen[x] = 1; out.push(x); } });
   return out;
+}
+
+/* ---------- 連線健康狀態（給錯誤通知用） ---------- */
+
+function noteFetch_(ok, err) {
+  var cache = CacheService.getScriptCache();
+  if (ok) { cache.put('misfail', '0', 21600); return; }
+  var n = num_(cache.get('misfail')) + 1;
+  cache.put('misfail', String(n), 21600);
+  cache.put('misfail_err', String(err || '').slice(0, 300), 21600);
+}
+
+/* ---------- 當日走勢（每分鐘一個點，存在快取） ---------- */
+
+function recordIntraday_(quotes) {
+  var cache = CacheService.getScriptCache();
+  var keys = quotes.map(function (q) { return 'it_' + q.symbol + '_' + q.date; });
+  var old = cache.getAll ? cache.getAll(keys) : {};
+  var put = {};
+  quotes.forEach(function (q, i) {
+    if (!q.date || !q.time || !q.price) return;
+    var k = keys[i];
+    var pts = [];
+    var raw = old[k] !== undefined ? old[k] : (cache.getAll ? null : cache.get(k));
+    if (raw) { try { pts = JSON.parse(raw); } catch (e) { pts = []; } }
+    var hhmm = +String(q.time).slice(0, 2) * 100 + +String(q.time).slice(3, 5);
+    var pt = [hhmm, q.price, q.volume];
+    if (pts.length && pts[pts.length - 1][0] === hhmm) pts[pts.length - 1] = pt;
+    else if (!pts.length || pts[pts.length - 1][0] < hhmm) pts.push(pt);
+    put[k] = JSON.stringify(pts.slice(-400));
+  });
+  if (cache.putAll) cache.putAll(put, 21600);
+  else Object.keys(put).forEach(function (k) { cache.put(k, put[k], 21600); });
+}
+
+/** 當日走勢：{ prevClose, points: [[HHMM, 價, 累計量(張)], ...] } */
+function getIntraday(symbol) {
+  var q = getQuotes([symbol])[symbol];
+  if (!q) fail_('查無此股票：' + symbol);
+  var cache = CacheService.getScriptCache();
+  var raw = cache.get('it_' + symbol + '_' + q.date);
+  if (!raw && (marketStatus().open)) {
+    // 還沒有人追蹤這檔：現在抓一次，從這一刻開始記錄
+    q = getQuotes([symbol], true)[symbol] || q;
+    raw = cache.get('it_' + symbol + '_' + q.date);
+  }
+  var pts = raw ? JSON.parse(raw) : [];
+  return { symbol: symbol, prevClose: q.prevClose, limitUp: q.limitUp, limitDown: q.limitDown, date: q.date, points: pts, quote: q };
+}
+
+/* ---------- 個股基本資料 ---------- */
+
+function getStockInfo(symbol) {
+  var row = T('Stocks').find(function (s) { return s.symbol === symbol; }) || {};
+  var h = getHistory(symbol, 12);
+  var bars = h.bars;
+  var info = {
+    symbol: symbol, name: row.name || (h.quote && h.quote.name) || symbol, market: row.market || (h.quote && h.quote.market) || '',
+    industry: row.industry || (isEtf_(symbol) ? 'ETF' : ''), pe: num_(row.pe), yield: num_(row.yield), pb: num_(row.pb),
+    isEtf: isEtf_(symbol), high52: 0, low52: 0, change1y: null, change3m: null
+  };
+  if (bars.length) {
+    info.high52 = Math.max.apply(null, bars.map(function (b) { return b[2]; }));
+    info.low52 = Math.min.apply(null, bars.map(function (b) { return b[3]; }));
+    var last = bars[bars.length - 1][4];
+    info.change1y = Math.round((last / bars[0][4] - 1) * 10000) / 100;
+    var i3 = Math.max(0, bars.length - 61);
+    info.change3m = Math.round((last / bars[i3][4] - 1) * 10000) / 100;
+  }
+  return info;
 }

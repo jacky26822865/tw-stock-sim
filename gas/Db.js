@@ -1,18 +1,24 @@
 /** 試算表資料層：每個分頁就是一張表，第一列是欄位名稱 */
 
+// ⚠️ 新欄位一律加在陣列最後面：舊試算表會自動在右邊補上欄位，資料不會錯位
 var SCHEMA = {
-  Users: ['id', 'username', 'displayName', 'passHash', 'salt', 'token', 'tokenAt', 'cash', 'createdAt', 'lastLogin', 'resets'],
-  Holdings: ['userId', 'symbol', 'name', 'shares', 'cost', 'updatedAt'],
+  Users: ['id', 'username', 'displayName', 'passHash', 'salt', 'token', 'tokenAt', 'cash', 'createdAt', 'lastLogin', 'resets', 'email'],
+  Holdings: ['userId', 'symbol', 'name', 'shares', 'cost', 'updatedAt', 'kind', 'loan', 'collateral', 'openedAt'],
   Orders: ['id', 'userId', 'symbol', 'name', 'side', 'type', 'limitPrice', 'shares', 'status', 'tradeDate',
-    'fillPrice', 'amount', 'fee', 'tax', 'pnl', 'createdAt', 'filledAt', 'note'],
+    'fillPrice', 'amount', 'fee', 'tax', 'pnl', 'createdAt', 'filledAt', 'note', 'memo', 'credit', 'interest'],
   Quotes: ['symbol', 'market', 'name', 'price', 'prevClose', 'open', 'high', 'low', 'volume', 'bids', 'asks', 'date', 'time', 'updatedAt'],
-  Stocks: ['symbol', 'name', 'market', 'close', 'date'],
+  Stocks: ['symbol', 'name', 'market', 'close', 'date', 'industry', 'pe', 'yield', 'pb'],
   Watchlist: ['userId', 'symbol', 'addedAt'],
-  Equity: ['date', 'userId', 'equity']
+  Equity: ['date', 'userId', 'equity'],
+  Alerts: ['id', 'userId', 'symbol', 'name', 'cond', 'price', 'status', 'createdAt', 'triggeredAt', 'seen'],
+  Contests: ['id', 'code', 'name', 'ownerId', 'startDate', 'endDate', 'createdAt'],
+  ContestMembers: ['contestId', 'userId', 'joinedAt', 'baseEquity', 'finalEquity']
 };
 
 /** 這些欄位一律當文字存（避免 0050 被試算表變成 50） */
-var TEXT_COLS = { id: 1, userId: 1, symbol: 1, username: 1, displayName: 1, tradeDate: 1, date: 1, time: 1, name: 1, token: 1, salt: 1, passHash: 1, bids: 1, asks: 1, note: 1 };
+var TEXT_COLS = { id: 1, userId: 1, symbol: 1, username: 1, displayName: 1, tradeDate: 1, date: 1, time: 1, name: 1, token: 1, salt: 1,
+  passHash: 1, bids: 1, asks: 1, note: 1, memo: 1, credit: 1, kind: 1, industry: 1, email: 1, code: 1, cond: 1, status: 1,
+  ownerId: 1, contestId: 1, startDate: 1, endDate: 1, side: 1, type: 1, market: 1 };
 
 var ss_ = null;
 function ss() {
@@ -23,13 +29,25 @@ function ss() {
   return ss_;
 }
 
+var checked_ = {};
 function sheet_(name) {
   var sh = ss().getSheetByName(name);
   if (!sh) {
     sh = ss().insertSheet(name);
     sh.getRange(1, 1, 1, SCHEMA[name].length).setValues([SCHEMA[name]]);
     if (sh.setFrozenRows) sh.setFrozenRows(1);
+  } else if (!checked_[name]) {
+    // 舊版試算表：在右邊補上新欄位名稱
+    var head = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].filter(String);
+    var cols = SCHEMA[name];
+    if (head.length < cols.length) {
+      for (var i = 0; i < head.length; i++) {
+        if (head[i] !== cols[i]) throw new Error(name + ' 分頁第 ' + (i + 1) + ' 欄應該是 ' + cols[i] + '，請不要更動欄位順序');
+      }
+      sh.getRange(1, head.length + 1, 1, cols.length - head.length).setValues([cols.slice(head.length)]);
+    }
   }
+  checked_[name] = true;
   return sh;
 }
 

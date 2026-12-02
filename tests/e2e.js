@@ -1,8 +1,10 @@
-// 示範模式端對端測試：node tests/e2e.js（需先 ./scripts/build-site.sh 並在 _site 起 http server，port 8765）
+// 示範模式端對端測試：npm run serve 之後執行 node tests/e2e.js
+// 會把每個畫面截圖存到 tests/screens（或 SHOT_DIR）
 const { chromium } = require('playwright');
 const fs = require('fs');
 const OUT = process.env.SHOT_DIR || 'tests/screens';
 fs.mkdirSync(OUT, { recursive: true });
+
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: Number(process.env.DSF || 1), isMobile: true, hasTouch: true });
@@ -10,99 +12,189 @@ fs.mkdirSync(OUT, { recursive: true });
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  const base = 'http://localhost:8765/';
-  const waitToast = async () => {
-    await page.waitForSelector('#confirm-btn', { state: 'detached', timeout: 8000 }).catch(() => {});
-    const el = await page.waitForSelector('.toast:last-child');
-    const txt = await el.textContent();
-    if (!/成交|委託成功/.test(txt)) throw new Error('unexpected toast: ' + txt);
+  page.on('dialog', d => { errors.push('dialog: ' + d.message()); d.dismiss(); });
+  const base = 'http://localhost:8765/?demo=1';
+  const step = (s) => console.log('▶ ' + s);
+  const shot = async (n) => {
+    await page.waitForTimeout(400);
+    await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 6000 }).catch(() => {});
+    await page.screenshot({ path: `${OUT}/${n}.png` });
+  };
+  const waitToast = async (re) => {
+    const h = await page.waitForFunction((src) => {
+      const ts = [...document.querySelectorAll('.toast')];
+      const err = ts.find(t => t.classList.contains('err'));
+      if (err) return 'ERR:' + err.textContent;
+      const hit = ts.find(t => new RegExp(src).test(t.textContent));
+      return hit ? hit.textContent : false;
+    }, (re || /./).source, { timeout: 15000 });
+    const txt = await h.jsonValue();
+    if (txt.startsWith('ERR:')) throw new Error('error toast: ' + txt);
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove()));
     return txt;
   };
-  const shot = async (n) => { await page.waitForTimeout(400); await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 5000 }).catch(() => {}); await page.screenshot({ path: `${OUT}/${n}.png` }); };
+  const order = async (path, setup, re) => {
+    await page.goto(base + '#/trade/' + path);
+    await page.waitForFunction(() => document.querySelector('.side-book .mid'));
+    if (setup) await setup();
+    await page.click('[data-act=submit-order]');
+    await page.click('#confirm-btn');
+    const t = await waitToast(re || /成交|委託成功/);
+    console.log('   ' + t);
+  };
 
+  step('註冊');
   await page.goto(base);
   await page.waitForSelector('#auth-form');
-  await shot('01-login');
   await page.click('[data-act=auth-register]');
   await page.fill('input[name=username]', 'tester');
   await page.fill('input[name=displayName]', '新手小明');
   await page.fill('input[name=password]', 'secret123');
   await page.click('button[type=submit]');
   await page.waitForSelector('.qrow .px');
-  await page.waitForTimeout(600);
-  await shot('02-watchlist');
+  await page.waitForSelector('[data-go=missions]');
+  await shot('01-watchlist');
 
+  step('個股：走勢、名詞說明、基本資料、K 線');
   await page.click('.qrow[data-go="stock/2330"]');
+  await page.waitForSelector('#ic');
+  await page.waitForSelector('.info-grid');
+  await page.waitForTimeout(500);
+  await shot('02-stock-intraday');
+  await page.click('.info-grid [data-term=pe]');
+  await page.waitForSelector('.term-body');
+  await shot('03-term');
+  await page.click('.sheet [data-act=close-sheet]');
+  await page.click('[data-stab=kline]');
   await page.waitForSelector('#kc');
   await page.waitForFunction(() => document.querySelector('#k-legend').textContent.includes('MA5'));
-  await shot('03-stock');
+  await shot('04-stock-kline');
 
-  await page.click('.action-bar .btn.buy');
-  await page.waitForSelector('#in-qty');
+  step('到價通知');
+  await page.click('[data-act=alert-new]');
+  await page.click('[data-alpct="3"]');
+  await page.click('#al-save');
+  await waitToast(/已設定/);
+
+  step('現股買進（寫日記）');
+  await order('2330?side=BUY', async () => {
+    await page.click('[data-type=MARKET]');
+    await page.click('[data-unit=odd]');
+    await page.fill('#in-memo', '台積電是護國神山，先買 100 股試試');
+  });
+  await page.waitForFunction(() => !document.querySelector('#confirm-btn'));
+
+  step('零股限價（委託中）');
+  await order('0050?side=BUY', async () => {
+    await page.click('[data-unit=odd]');
+    await page.click('.quick button.down');
+  }, /委託成功/);
+
+  step('融資買進');
+  await order('2882?side=BUY', async () => {
+    await page.click('[data-credit=MARGIN]');
+    await page.click('[data-type=MARKET]');
+    await page.fill('#in-memo', '金融股殖利率不錯，用融資放大');
+  });
+  await page.goto(base + '#/trade/2882?side=BUY&credit=MARGIN');
   await page.waitForFunction(() => document.querySelector('.side-book .mid'));
-  await page.click('[data-type=MARKET]');
-  await shot('04-trade');
-  await page.click('[data-unit=odd]');
-  await page.click('[data-act=submit-order]');
-  await page.waitForSelector('#confirm-btn');
-  await shot('05-confirm');
-  await page.click('#confirm-btn');
-  console.log('toast:', await waitToast());
+  await shot('05-trade-margin');
 
-  // 零股限價買 0050（跌停價 → 委託中）
-  await page.goto(base + '#/trade/0050');
-  await page.waitForFunction(() => document.querySelector('.side-book .mid'));
-  await page.click('[data-unit=odd]');
-  await page.click('.quick button.down');
-  await page.click('[data-act=submit-order]');
-  await page.click('#confirm-btn');
-  console.log('toast:', await waitToast());
+  step('融券賣出');
+  await order('2603?side=SELL', async () => {
+    await page.click('[data-credit=SHORT]');
+    await page.click('[data-type=MARKET]');
+  });
 
-  // 搜尋加入自選
-  await page.click('[data-act=search]');
-  await page.fill('#sq', '環球');
-  await page.waitForSelector('[data-watch="6488"]');
-  await shot('06-search');
-  await page.click('[data-watch="6488"]');
-  await page.waitForTimeout(400);
-  await page.click('[data-act=close-sheet]');
+  step('現股當沖賣出');
+  await order('2330?side=SELL', async () => {
+    await page.click('[data-credit=""]');
+    await page.click('[data-type=MARKET]');
+    await page.click('[data-unit=odd]');
+    await page.fill('#in-qty', '50');
+    await page.fill('#in-memo', '漲了一點先賣一半');
+  });
 
-  await page.click('[data-go=portfolio]');
+  step('庫存');
+  await page.goto(base + '#/portfolio');
   await page.waitForSelector('.hrow');
-  await shot('07-portfolio');
+  await page.waitForSelector('.quick-links b');
+  await shot('06-portfolio');
 
-  await page.click('.tabbar [data-go=orders]');
+  step('交易日記');
+  await page.click('.quick-links [data-go=journal]');
+  await page.waitForSelector('.jcard');
+  await shot('07-journal');
+  await page.click('.jm >> nth=1');
+  await page.fill('#memo-edit', '回頭看：買進理由還成立');
+  await page.click('#memo-save');
+  await waitToast(/已儲存/);
+
+  step('新手任務');
+  await page.goto(base + '#/missions');
+  await page.waitForSelector('.badge.done');
+  const doneCount = await page.$$eval('.badge.done', l => l.length);
+  console.log('   完成任務數：' + doneCount);
+  if (doneCount < 7) throw new Error('任務完成數太少：' + doneCount);
+  await shot('08-missions');
+
+  step('到價通知列表');
+  await page.goto(base + '#/alerts');
+  await page.waitForSelector('[data-alert-del]');
+  await shot('09-alerts');
+
+  step('委託');
+  await page.goto(base + '#/orders');
   await page.waitForSelector('[data-cancel]');
-  await shot('08-orders-pending');
   await page.click('[data-ofilter=filled]');
   await page.waitForSelector('.st.FILLED');
-  await shot('09-orders-filled');
+  await shot('10-orders');
 
+  step('排行 → 玩家持股');
   await page.click('.tabbar [data-go=rank]');
   await page.waitForSelector('.rrow');
-  await shot('10-rank');
+  await shot('11-rank');
+  await page.click('.pod.p1');
+  await page.waitForSelector('.alloc');
+  await shot('12-profile');
 
-  await page.click('.tabbar [data-go=watch]');
-  await page.waitForSelector('.qrow[data-go="stock/6488"]');
-  await page.click('[data-act=menu]');
-  await page.waitForSelector('.sheet');
-  await shot('11-menu');
+  step('建立比賽');
+  await page.goto(base + '#/rank');
+  await page.click('[data-rtab=contest]');
+  await page.click('[data-act=contest-new]');
+  await page.fill('#ct-name', '三年二班投資挑戰賽');
+  await page.click('[data-days="30"]');
+  await page.click('#ct-save');
+  await page.waitForSelector('.code-box');
+  await shot('13-contest');
 
-  // 賣出
-  await page.goto(base + '#/trade/2330?side=SELL');
-  await page.waitForFunction(() => document.querySelector('.side-book .mid'));
-  await page.click('[data-type=MARKET]');
-  await page.click('[data-act=submit-order]');
-  await page.click('#confirm-btn');
-  console.log('sell toast:', await waitToast());
+  step('名詞小百科');
+  await page.goto(base + '#/glossary');
+  await page.click('details.gl >> nth=6');
+  await shot('14-glossary');
 
-  // 桌機寬度
-  await page.setViewportSize({ width: 1280, height: 800 });
+  step('融資賣出、融券回補');
+  await order('2882?side=SELL&credit=MARGIN', async () => { await page.click('[data-type=MARKET]'); });
+  await order('2603?side=BUY&credit=SHORT', async () => { await page.click('[data-type=MARKET]'); });
   await page.goto(base + '#/portfolio');
-  await page.waitForSelector('.hero .big');
-  await shot('12-desktop');
+  await page.waitForSelector('.hrow');
+  await page.waitForFunction(() => !document.querySelector('.kind-tag'), null, { timeout: 8000 })
+    .catch(() => { throw new Error('信用部位應該已經平倉'); });
 
-  console.log(errors.length ? 'ERRORS:\n' + errors.join('\n') : 'no console errors');
+  step('帳戶設定');
+  await page.click('[data-act=menu]');
+  await page.fill('#set-email', 'xiaoming@example.com');
+  await page.click('#set-save');
+  await waitToast(/已儲存/);
+
+  step('桌機寬度');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(base + '#/stock/2454');
+  await page.click('[data-stab=intraday]');
+  await page.waitForSelector('#ic');
+  await shot('15-desktop');
+
+  console.log(errors.length ? 'ERRORS:\n' + errors.join('\n') : '✅ 全部流程通過，沒有錯誤');
   await browser.close();
   process.exit(errors.length ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

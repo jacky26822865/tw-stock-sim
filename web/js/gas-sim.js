@@ -42,6 +42,11 @@
     ['6488', '環球晶', 'otc', 420], ['5347', '世界', 'otc', 105], ['3105', '穩懋', 'otc', 135], ['8069', '元太', 'otc', 230],
     ['6547', '高端疫苗', 'otc', 38], ['3529', '力旺', 'otc', 2100], ['5483', '中美晶', 'otc', 115]
   ];
+  var INDUSTRY_OF = { '2330': '24', '2317': '31', '2454': '24', '2308': '28', '2382': '25', '2412': '27', '2881': '17', '2882': '17',
+    '2891': '17', '2886': '17', '2884': '17', '2303': '24', '2603': '15', '2609': '15', '2615': '15', '3008': '26', '3711': '24',
+    '2357': '25', '2379': '24', '3034': '24', '2002': '10', '1301': '03', '1303': '03', '2207': '12', '2912': '18', '1216': '02',
+    '2345': '27', '3231': '25', '2376': '25', '6669': '25', '3661': '24', '2327': '28', '6488': '24', '5347': '24', '3105': '24',
+    '8069': '26', '6547': '22', '3529': '24', '5483': '24' };
   var BY_CODE = {};
   UNIVERSE.forEach(function (u) { BY_CODE[u[0]] = { code: u[0], name: u[1], market: u[2], base: u[3] }; });
   BY_CODE.t00 = { code: 't00', name: '發行量加權股價指數', market: 'tse', base: 27500, index: true };
@@ -99,7 +104,7 @@
     if (!st) {
       var r0 = rng(hash('open:' + key));
       var o = prev * (1 + gauss(r0) * (s.index ? 0.003 : 0.008));
-      st = intraCache[key] = { step: 0, logp: Math.log(o), hi: o, lo: o, open: o, vol: 0, r: rng(hash('intra:' + key)) };
+      st = intraCache[key] = { step: 0, logp: Math.log(o), hi: o, lo: o, open: o, vol: 0, r: rng(hash('intra:' + key)), series: [] };
     }
     var nowT = new Date(Date.now() + 8 * 3600000);
     var steps = Math.floor((nowT.getUTCHours() * 3600 + nowT.getUTCMinutes() * 60 + nowT.getUTCSeconds()) / 10);
@@ -113,6 +118,11 @@
       st.hi = Math.max(st.hi, p); st.lo = Math.min(st.lo, p);
       st.vol += Math.floor(st.r() * (s.index ? 30 : 60 / Math.sqrt(s.base) * 10)) + 1;
       st.step++;
+      if (st.step % 6 === 0) {
+        var mm = st.step / 6;
+        st.series.push([Math.floor(mm / 60) * 100 + mm % 60, snap(p, s.index), st.vol]);
+        if (st.series.length > 300) st.series.shift();
+      }
     }
     var price = snap(Math.exp(st.logp), s.index);
     return {
@@ -159,6 +169,19 @@
         if (msg) msgs.push(msg);
       });
       body = { msgArray: msgs, rtcode: '0000' };
+    } else if (u.indexOf('BWIBBU_ALL') >= 0 || u.indexOf('peratio_analysis') >= 0) {
+      var otcPe = u.indexOf('peratio_analysis') >= 0;
+      body = UNIVERSE.filter(function (x) { return x[2] === (otcPe ? 'otc' : 'tse') && !/^00/.test(x[0]); }).map(function (x) {
+        var r = rng(hash('pe:' + x[0]));
+        var pe = (8 + r() * 30).toFixed(2), dy = (r() * 6).toFixed(2), pb = (0.8 + r() * 6).toFixed(2);
+        return otcPe ? { SecuritiesCompanyCode: x[0], PriceEarningRatio: pe, YieldRatio: dy, PriceBookRatio: pb }
+          : { Code: x[0], Name: x[1], PEratio: pe, DividendYield: dy, PBratio: pb };
+      });
+    } else if (u.indexOf('t187ap03_') >= 0) {
+      var mk = u.indexOf('t187ap03_O') >= 0 ? 'otc' : 'tse';
+      body = UNIVERSE.filter(function (x) { return x[2] === mk && !/^00/.test(x[0]); }).map(function (x) {
+        return { '公司代號': x[0], '產業別': INDUSTRY_OF[x[0]] || '24' };
+      });
     } else if (u.indexOf('STOCK_DAY_ALL') >= 0) {
       body = UNIVERSE.filter(function (x) { return x[2] === 'tse'; }).map(function (x) {
         var b = daily(x[0]); var last = b[b.length - 1];
@@ -213,6 +236,11 @@
         for (var i = d.length - 1; i >= 0; i--) if (d[i].join('') !== '') return i + 1;
         return 0;
       },
+      getLastColumn: function () {
+        var w = 0;
+        this.data().forEach(function (r) { for (var i = r.length - 1; i >= 0; i--) if (r[i] !== '') { w = Math.max(w, i + 1); break; } });
+        return w;
+      },
       getDataRange: function () {
         var self = this;
         return {
@@ -237,6 +265,15 @@
               for (var j = 0; j < nc; j++) { while (r.length < col + j) r.push(''); r[col + j - 1] = coerce(vals[i][j]); }
             }
             save();
+          },
+          getValues: function () {
+            var d = self.data(), out = [];
+            for (var i = 0; i < nr; i++) {
+              var r = d[row + i - 1] || [], o = [];
+              for (var j = 0; j < nc; j++) o.push(r[col + j - 1] === undefined ? '' : r[col + j - 1]);
+              out.push(o);
+            }
+            return out;
           },
           clearContent: function () {
             var d = self.data();
@@ -286,7 +323,9 @@
           return {
             get: function (k) { var c = cache[k]; return c && c.exp > Date.now() ? c.v : null; },
             put: function (k, v, sec) { cache[k] = { v: String(v), exp: Date.now() + (sec || 600) * 1000 }; },
-            remove: function (k) { delete cache[k]; }
+            remove: function (k) { delete cache[k]; },
+            getAll: function (keys) { var o = {}; keys.forEach(function (k) { var c = cache[k]; if (c && c.exp > Date.now()) o[k] = c.v; }); return o; },
+            putAll: function (obj, sec) { Object.keys(obj).forEach(function (k) { cache[k] = { v: String(obj[k]), exp: Date.now() + (sec || 600) * 1000 }; }); }
           };
         }
       },
@@ -304,8 +343,19 @@
         createTextOutput: function (s) { return { setMimeType: function () { return this; }, getContent: function () { return s; } }; }
       },
       UrlFetchApp: { fetch: opts.fetch || simFetch },
+      MailApp: { getRemainingDailyQuota: function () { return 100; }, sendEmail: function (to, subj) { env._mails.push({ to: to, subject: subj }); } },
+      Session: { getEffectiveUser: function () { return { getEmail: function () { return 'admin@example.com'; } }; } },
+      _mails: [],
       ScriptApp: { getProjectTriggers: function () { return []; }, newTrigger: function () { throw new Error('no triggers in sim'); } },
       _store: store,
+      /** 示範模式：把模擬股票最近 4.5 小時的每分鐘價格先放進快取，走勢圖一打開就有線 */
+      _seedIntraday: function () {
+        UNIVERSE.forEach(function (u) {
+          var q = intraday(u[0]);
+          var st = intraCache[u[0] + q.date];
+          if (st && st.series.length) cache['it_' + u[0] + '_' + q.date] = { v: JSON.stringify(st.series.slice(-270)), exp: Date.now() + 6 * 3600000 };
+        });
+      },
       _clearCache: function () { cache = {}; }
     };
     return env;

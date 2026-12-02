@@ -3,9 +3,10 @@
   "private": true,
   "description": "台股模擬交易：Google 試算表 + Apps Script + GitHub Pages",
   "scripts": {
-    "test": "node --test tests/backend.test.js",
+    "test": "node --test tests/backend.test.js tests/bundle.test.js",
     "build": "bash scripts/build-site.sh",
     "serve": "bash scripts/build-site.sh && cd _site && python3 -m http.server 8765",
-    "e2e": "node tests/e2e.js"
+    "e2e": "node tests/e2e.js",
+    "bundle": "bash scripts/bundle-gas.sh"
   }
 }

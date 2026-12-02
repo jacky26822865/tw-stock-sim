@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const GasSim = require('../web/js/gas-sim.js');
 
-const GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Setup.js'];
+const GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Social.js', 'Setup.js'];
 
 function boot(props) {
   const env = GasSim.createEnv();
@@ -215,4 +215,181 @@ test('股票清單與搜尋', () => {
   assert.ok(r2.every(x => x.symbol.startsWith('00')));
   const r3 = ok({ action: 'search', q: '6488' });
   assert.strictEqual(r3[0].market, 'otc');
+});
+
+/* ===================== 新功能 ===================== */
+
+test('舊版試算表自動補上新欄位，舊資料照常讀寫', () => {
+  const env = GasSim.createEnv();
+  env._store.props.ALWAYS_OPEN = 'true';
+  // 模擬舊版：Orders 只有 18 欄、Users 只有 11 欄
+  env._store.sheets.Users = [['id', 'username', 'displayName', 'passHash', 'salt', 'token', 'tokenAt', 'cash', 'createdAt', 'lastLogin', 'resets']];
+  env._store.order.push('Users');
+  const ctx = vm.createContext(Object.assign({ console }, env));
+  for (const f of GAS_FILES) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'gas', f), 'utf8'), ctx, { filename: f });
+  const r = JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ action: 'register', username: 'old', password: 'secret1' }) } }).getContent());
+  assert.ok(r.ok, r.error);
+  assert.strictEqual(env._store.sheets.Users[0].length, 12);
+  assert.strictEqual(env._store.sheets.Users[0][11], 'email');
+});
+
+test('現股當沖：證交稅減半', () => {
+  const { ok } = boot({ ALWAYS_OPEN: 'true' });
+  const { token } = ok({ action: 'register', username: 'daytr', password: 'secret1' });
+  ok({ action: 'order', token, symbol: '2882', side: 'BUY', type: 'MARKET', shares: 2000 });
+  const s = ok({ action: 'order', token, symbol: '2882', side: 'SELL', type: 'MARKET', shares: 1000 });
+  assert.strictEqual(s.tax, Math.floor(s.amount * 0.0015));
+  assert.match(s.note, /當沖/);
+});
+
+test('融資：自備 4 成、賣出還款加利息；融券：保證金 9 成、回補結算', () => {
+  const { ok, call } = boot({ ALWAYS_OPEN: 'true' });
+  const { token } = ok({ action: 'register', username: 'credit', password: 'secret1' });
+  const b = ok({ action: 'order', token, symbol: '2317', side: 'BUY', type: 'MARKET', shares: 2000, credit: 'MARGIN', memo: '看好 AI 伺服器' });
+  assert.strictEqual(b.status, 'FILLED');
+  assert.strictEqual(b.label, '融資買進');
+  const loan = Math.floor(b.amount * 0.6 / 1000) * 1000;
+  let me = ok({ action: 'me', token });
+  assert.strictEqual(me.cash, 1000000 - (b.amount - loan + b.fee));
+  const mp = me.positions.find(p => p.kind === 'MARGIN');
+  assert.strictEqual(mp.loan, loan);
+  assert.ok(mp.maintenance > 150);
+  // 融資零股不行
+  assert.strictEqual(call({ action: 'order', token, symbol: '2317', side: 'BUY', type: 'MARKET', shares: 500, credit: 'MARGIN' }).ok, false);
+  // 現股賣不了融資部位
+  assert.strictEqual(call({ action: 'order', token, symbol: '2317', side: 'SELL', type: 'MARKET', shares: 1000 }).ok, false);
+  const cashBefore = me.cash;
+  const s = ok({ action: 'order', token, symbol: '2317', side: 'SELL', type: 'MARKET', shares: 1000, credit: 'MARGIN' });
+  assert.ok(s.interest >= 1);
+  me = ok({ action: 'me', token });
+  assert.strictEqual(me.cash, cashBefore + s.amount - s.fee - s.tax - loan / 2 - s.interest);
+
+  // 融券
+  const ss = ok({ action: 'order', token, symbol: '2882', side: 'SELL', type: 'MARKET', shares: 1000, credit: 'SHORT' });
+  assert.strictEqual(ss.status, 'FILLED');
+  assert.strictEqual(ss.label, '融券賣出');
+  me = ok({ action: 'me', token });
+  const sp = me.positions.find(p => p.kind === 'SHORT');
+  assert.strictEqual(sp.collateral, Math.ceil(ss.amount * 0.9 / 100) * 100);
+  const cashBeforeCover = me.cash;
+  const cv = ok({ action: 'order', token, symbol: '2882', side: 'BUY', type: 'MARKET', shares: 1000, credit: 'SHORT' });
+  assert.strictEqual(cv.label, '融券回補');
+  me = ok({ action: 'me', token });
+  assert.ok(!me.positions.find(p => p.kind === 'SHORT'));
+  assert.strictEqual(me.cash, cashBeforeCover + sp.collateral + sp.cost - (cv.amount + cv.fee));
+  assert.strictEqual(cv.pnl, sp.cost - (cv.amount + cv.fee));
+});
+
+test('維持率太低會強制平倉', () => {
+  const { ok, ctx } = boot({ ALWAYS_OPEN: 'true' });
+  const { token } = ok({ action: 'register', username: 'liq', password: 'secret1' });
+  ok({ action: 'order', token, symbol: '2882', side: 'BUY', type: 'MARKET', shares: 3000, credit: 'MARGIN' });
+  const h = ctx.T('Holdings');
+  const row = h.find(x => x.kind === 'MARGIN');
+  row.loan = row.shares * 80; // 讓維持率變很低
+  h.update(row);
+  assert.ok(ok({ action: 'me', token }).hasWarning);
+  assert.strictEqual(ctx.forceLiquidate(), 1);
+  const me = ok({ action: 'me', token });
+  assert.strictEqual(me.positions.length, 0);
+  const o = ok({ action: 'orders', token, filter: 'filled' }).find(x => x.side === 'SELL');
+  assert.match(o.note, /強制平倉/);
+  assert.strictEqual(o.label, '融資賣出');
+});
+
+test('交易日記：賣出時帶出買進理由，可補寫', () => {
+  const { ok } = boot({ ALWAYS_OPEN: 'true' });
+  const { token } = ok({ action: 'register', username: 'journal', password: 'secret1' });
+  ok({ action: 'order', token, symbol: '0056', side: 'BUY', type: 'MARKET', shares: 100, memo: '存高股息' });
+  const s = ok({ action: 'order', token, symbol: '0056', side: 'SELL', type: 'MARKET', shares: 50 });
+  ok({ action: 'memo', token, id: s.id, memo: '先賣一半試試' });
+  const j = ok({ action: 'journal', token });
+  assert.strictEqual(j[0].memo, '先賣一半試試');
+  assert.strictEqual(j[0].openMemos[0].memo, '存高股息');
+});
+
+test('新手任務、到價通知（含寄信）、設定', () => {
+  const { ok, call, ctx, env } = boot({ ALWAYS_OPEN: 'true' });
+  const { token } = ok({ action: 'register', username: 'mission', password: 'secret1' });
+  let m = ok({ action: 'missions', token });
+  assert.strictEqual(m.done, 1);
+  ok({ action: 'order', token, symbol: '0050', side: 'BUY', type: 'MARKET', shares: 10, memo: '練習' });
+  m = ok({ action: 'missions', token });
+  const done = m.list.filter(x => x.done).map(x => x.id);
+  assert.deepStrictEqual(done.sort(), ['firstBuy', 'memo', 'odd', 'register'].sort());
+
+  assert.strictEqual(call({ action: 'settings', token, email: 'bad' }).ok, false);
+  ok({ action: 'settings', token, email: 'me@example.com' });
+  const q = ok({ action: 'quotes', symbols: '2330' })['2330'];
+  assert.strictEqual(call({ action: 'alertAdd', token, symbol: '2330', cond: 'ABOVE', price: q.price - 5 }).ok, false);
+  const r = ok({ action: 'alertAdd', token, symbol: '2330', cond: 'ABOVE', price: q.price + 5 });
+  assert.strictEqual(r.alerts.length, 1);
+  // 把條件改成一定會觸發
+  const t = ctx.T('Alerts'); const a = t.all()[0]; a.price = q.price - 5; t.update(a);
+  const home = ok({ action: 'home', token });
+  assert.strictEqual(home.alerts.length, 1);
+  assert.strictEqual(env._mails.length, 1);
+  assert.strictEqual(env._mails[0].to, 'me@example.com');
+  ok({ action: 'alertSeen', token });
+  assert.strictEqual(ok({ action: 'home', token }).alerts.length, 0);
+  assert.ok(ok({ action: 'missions', token }).list.find(x => x.id === 'alert').done);
+});
+
+test('比賽模式：建立、加入、排名、比賽中不能重置、結算', () => {
+  const { ok, call, ctx } = boot({ ALWAYS_OPEN: 'true' });
+  const a = ok({ action: 'register', username: 'cteacher', password: 'secret1', displayName: '老師' });
+  const b = ok({ action: 'register', username: 'cstudent', password: 'secret1', displayName: '學生' });
+  const c = ok({ action: 'contestCreate', token: a.token, name: '十二月班級賽', days: 20 });
+  assert.strictEqual(c.rows.length, 1);
+  assert.ok(c.isOwner);
+  assert.strictEqual(call({ action: 'contestJoin', token: b.token, code: 'NOPE00' }).ok, false);
+  const j = ok({ action: 'contestJoin', token: b.token, code: c.code.toLowerCase() });
+  assert.strictEqual(j.rows.length, 2);
+  assert.strictEqual(call({ action: 'contestJoin', token: b.token, code: c.code }).ok, false);
+  ok({ action: 'order', token: b.token, symbol: '2882', side: 'BUY', type: 'MARKET', shares: 1000 });
+  const board = ok({ action: 'contestBoard', token: a.token, id: c.id });
+  assert.strictEqual(board.rows.length, 2);
+  assert.ok(board.rows.every(r => typeof r.roi === 'number'));
+  assert.match(call({ action: 'reset', token: b.token }).error, /比賽/);
+  assert.strictEqual(ok({ action: 'contests', token: b.token }).length, 1);
+  // 結算：把結束日改成今天
+  const ct = ctx.T('Contests'); const row = ct.all()[0]; row.endDate = ctx.tpeDate_(); ct.update(row);
+  assert.strictEqual(ctx.finalizeContests(), 2);
+  ok({ action: 'contestLeave', token: b.token, id: c.id });
+  assert.strictEqual(ok({ action: 'contests', token: b.token }).length, 0);
+  assert.ok(ok({ action: 'missions', token: a.token }).list.find(x => x.id === 'contest').done);
+});
+
+test('高手持股、個股資料、當日走勢、錯誤通知信', () => {
+  const { ok, ctx, env } = boot({ ALWAYS_OPEN: 'true' });
+  ctx.refreshStockList();
+  const { token } = ok({ action: 'register', username: 'pro', password: 'secret1', displayName: '高手' });
+  ok({ action: 'order', token, symbol: '2303', side: 'BUY', type: 'MARKET', shares: 2000 });
+  const lb = ok({ action: 'leaderboard' });
+  const p = ok({ action: 'profile', userId: lb.rows[0].userId });
+  assert.strictEqual(p.displayName, '高手');
+  assert.strictEqual(p.positions[0].symbol, '2303');
+  assert.ok(p.positions[0].weight > 0);
+  assert.strictEqual(p.trades.length, 1);
+
+  const info = ok({ action: 'stockInfo', symbol: '2330' });
+  assert.strictEqual(info.industry, '半導體業');
+  assert.ok(info.pe > 0 && info.pb > 0);
+  assert.ok(info.high52 >= info.low52 && info.change1y !== null);
+  assert.strictEqual(ok({ action: 'stockInfo', symbol: '0050' }).industry, 'ETF');
+
+  env._clearCache();
+  ok({ action: 'quotes', symbols: '2330' });
+  const it = ok({ action: 'intraday', symbol: '2330' });
+  assert.ok(it.points.length >= 1);
+  assert.ok(it.prevClose > 0);
+
+  // 健康檢查：連續失敗 5 次寄信
+  const cache = env.CacheService.getScriptCache();
+  cache.put('misfail', '6', 600);
+  ctx.checkHealth_();
+  assert.strictEqual(env._mails.length, 1);
+  assert.match(env._mails[0].subject, /連續 6 次/);
+  ctx.checkHealth_();
+  assert.strictEqual(env._mails.length, 1, '一天只寄一封');
 });
