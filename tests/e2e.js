@@ -161,6 +161,28 @@ fs.mkdirSync(OUT, { recursive: true });
   await page.waitForFunction(() => document.querySelector('#k-legend').textContent.includes('MA5'));
   await shot('04-stock-kline');
 
+  step('K 線週期：分 K、週 K、月 K');
+  for (const kp of ['1', '5', '135', '60', 'W', 'M', 'D']) {
+    await page.click('[data-kp="' + kp + '"]');
+    await page.waitForFunction((p) => { const l = document.querySelector('#k-legend'); return l && /\d/.test(l.textContent) && (p.length > 1 || !/^\d/.test(p) ? true : /:/.test(l.textContent)); }, kp, { timeout: 8000 });
+  }
+  await page.click('[data-kp="5"]');
+  await page.waitForFunction(() => /:/.test(document.querySelector('#k-legend').textContent));
+  await shot('04b-kline-5m');
+
+  step('技術指標：布林、KD、MACD、RSI');
+  await page.click('[data-kmain=BOLL]');
+  await page.waitForFunction(() => document.querySelector('#k-legend').textContent.includes('上'));
+  for (const sub of ['KD', 'MACD', 'RSI']) {
+    await page.click('[data-ksub=' + sub + ']');
+    await page.waitForSelector('[data-ksub=' + sub + '].on');
+  }
+  await page.click('[data-kp="D"]');
+  await page.click('[data-ksub=KD]');
+  await shot('04c-kline-kd');
+  await page.click('[data-kmain=MA]');
+  await page.click('[data-ksub=VOL]');
+
   step('到價通知');
   await page.click('[data-act=alert-new]');
   await page.click('[data-alpct="3"]');

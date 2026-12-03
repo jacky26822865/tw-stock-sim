@@ -766,6 +766,78 @@ function getStockInfo(symbol) {
   return info;
 }
 
+/* ---------- 分鐘 K 線（1／3／5／15／30／60／135 分） ---------- */
+// 證交所沒有提供歷史分鐘資料，所以用 Yahoo 奇摩股市的公開圖表資料（1 分線約 5 天、5 分線約 1 個月）；
+// 抓不到時，改用我們自己每分鐘記下來的今日走勢組成 K 棒。
+var KPERIODS = { 1: 1, 3: 1, 5: 1, 15: 5, 30: 5, 60: 5, 135: 5 };
+
+function getMinuteBars(symbol, period) {
+  period = num_(period);
+  if (!KPERIODS[period]) fail_('不支援的 K 線週期：' + period);
+  var q = getQuotes([symbol])[symbol];
+  if (!q) fail_('查無此股票：' + symbol);
+  var raw = yahooBars_(symbol, q.market, KPERIODS[period]);
+  var source = 'yahoo';
+  if (!raw.length) { raw = localMinuteBars_(symbol, q); source = 'local'; }
+  return { symbol: symbol, period: period, source: source, bars: aggregateBars_(raw, period).slice(-300), quote: q };
+}
+
+function yahooBars_(symbol, market, base) {
+  var cache = CacheService.getScriptCache();
+  var key = 'yb_' + symbol + '_' + base;
+  var hit = cache.get(key);
+  if (hit) { try { return JSON.parse(hit); } catch (e) { /* 壞掉就重抓 */ } }
+  var url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(symbol) + (market === 'otc' ? '.TWO' : '.TW') +
+    '?interval=' + base + 'm&range=' + (base === 1 ? '5d' : '1mo');
+  var out = [];
+  try {
+    var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (res.getResponseCode() === 200) {
+      var r = JSON.parse(res.getContentText()).chart.result[0];
+      var ts = r.timestamp || [], qd = r.indicators.quote[0];
+      for (var i = 0; i < ts.length; i++) {
+        if (qd.close[i] === null || qd.close[i] === undefined) continue;
+        var d = new Date((ts[i] + 8 * 3600) * 1000);
+        var hhmm = d.getUTCHours() * 100 + d.getUTCMinutes();
+        if (hhmm < 900 || hhmm > 1330) continue;
+        var k = '' + d.getUTCFullYear() + pad2_(d.getUTCMonth() + 1) + pad2_(d.getUTCDate()) + pad2_(d.getUTCHours()) + pad2_(d.getUTCMinutes());
+        var c = r2_(qd.close[i]);
+        out.push([k, r2_(qd.open[i] || c), r2_(qd.high[i] || c), r2_(qd.low[i] || c), c, Math.round((qd.volume[i] || 0) / 1000)]);
+      }
+    }
+  } catch (e) {
+    console.warn('Yahoo 分鐘線抓取失敗', symbol, e);
+  }
+  if (out.length) { try { cache.put(key, JSON.stringify(out), base === 1 ? 60 : 300); } catch (e) { /* 超過快取大小就不存 */ } }
+  return out;
+}
+
+/** 用每分鐘記錄的今日走勢（[hhmm, 價, 累積量]）組成 1 分 K */
+function localMinuteBars_(symbol, q) {
+  var raw = CacheService.getScriptCache().get('it_' + symbol + '_' + q.date);
+  var pts = raw ? JSON.parse(raw) : [];
+  return pts.map(function (p, i) {
+    var o = i > 0 ? pts[i - 1][1] : p[1];
+    return [q.date + ('000' + p[0]).slice(-4), o, Math.max(o, p[1]), Math.min(o, p[1]), p[1], Math.max(0, i > 0 ? p[2] - pts[i - 1][2] : 0)];
+  });
+}
+
+/** 把 1 分 / 5 分 K 合併成 N 分 K，從 09:00 開始對齊（135 分 = 上午、下午各一根） */
+function aggregateBars_(raw, period) {
+  var out = [], cur = null;
+  raw.forEach(function (b) {
+    var day = b[0].slice(0, 8), mins = +b[0].slice(8, 10) * 60 + +b[0].slice(10, 12) - 540;
+    if (mins < 0) return;
+    var start = 540 + Math.floor(Math.min(mins, 269) / period) * period;
+    var k = day + pad2_(Math.floor(start / 60)) + pad2_(start % 60);
+    if (!cur || cur[0] !== k) { cur = [k, b[1], b[2], b[3], b[4], b[5]]; out.push(cur); return; }
+    cur[2] = Math.max(cur[2], b[2]); cur[3] = Math.min(cur[3], b[3]); cur[4] = b[4]; cur[5] += b[5];
+  });
+  return out;
+}
+
+function r2_(v) { return Math.round(Number(v) * 100) / 100; }
+
 /* ==================== gas/Trade.js ==================== */
 
 /**
@@ -1193,6 +1265,7 @@ var PUBLIC_ACTIONS = {
   history: function (p) { return getHistory(String(p.symbol), num_(p.months) || 6); },
   leaderboard: function () { return leaderboard_(); },
   intraday: function (p) { return getIntraday(String(p.symbol)); },
+  kbars: function (p) { return getMinuteBars(String(p.symbol), p.period); },
   stockInfo: function (p) { return getStockInfo(String(p.symbol)); },
   profile: function (p) { return profile_(String(p.userId)); },
   config: function () {

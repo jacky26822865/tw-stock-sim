@@ -119,6 +119,32 @@ test('委託條件 IOC / FOK：沒有立刻成交就取消', () => {
   assert.ok(!call({ action: 'order', token, symbol: '2882', side: 'BUY', type: 'MARKET', shares: 1000, tif: 'XYZ' }).ok);
 });
 
+test('分鐘 K 線：1／3／5／15／30／60／135 分，從 09:00 對齊', () => {
+  const { ok, call, ctx } = boot({ ALWAYS_OPEN: 'true' });
+  const mins = (k) => +k.slice(8, 10) * 60 + +k.slice(10, 12) - 540;
+  for (const p of [1, 3, 5, 15, 30, 60, 135]) {
+    const d = ok({ action: 'kbars', symbol: '2330', period: p });
+    assert.strictEqual(d.source, 'yahoo');
+    assert.ok(d.bars.length > 2, p + ' 分沒有資料');
+    for (const b of d.bars) {
+      assert.strictEqual(b[0].length, 12);
+      assert.strictEqual(mins(b[0]) % p, 0, p + ' 分沒有對齊：' + b[0]);
+      assert.ok(mins(b[0]) >= 0 && mins(b[0]) < 270);
+      assert.ok(b[2] >= Math.max(b[1], b[4]) - 1e-9 && b[3] <= Math.min(b[1], b[4]) + 1e-9, 'OHLC 不合理 ' + JSON.stringify(b));
+    }
+    const days = new Set(d.bars.map(b => b[0].slice(0, 8)));
+    if (p === 135) for (const day of days) assert.ok(d.bars.filter(b => b[0].startsWith(day)).length <= 2);
+  }
+  assert.ok(!call({ action: 'kbars', symbol: '2330', period: 7 }).ok);
+  // 合併：5 根 1 分 K → 1 根 5 分 K
+  const agg = ctx.aggregateBars_([['202612030900', 10, 11, 9.5, 10.5, 3], ['202612030901', 10.5, 12, 10, 11, 2], ['202612030904', 11, 11.5, 8, 9, 5], ['202612030905', 9, 9, 9, 9, 1]], 5);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(agg)), [['202612030900', 10, 12, 8, 9, 10], ['202612030905', 9, 9, 9, 9, 1]]);
+  // 收盤 13:30 那一根併入最後一根 135 分
+  const agg2 = ctx.aggregateBars_([['202612031329', 1, 1, 1, 1, 1], ['202612031330', 2, 2, 2, 2, 1]], 135);
+  assert.strictEqual(agg2.length, 1);
+  assert.strictEqual(agg2[0][0], '202612031115');
+});
+
 test('市價買進 → 部分賣出 → 損益與現金一致', () => {
   const { ok, call } = boot({ ALWAYS_OPEN: 'true' });
   const { token } = ok({ action: 'register', username: 'carl', password: 'secret1' });

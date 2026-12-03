@@ -132,6 +132,43 @@
     };
   }
 
+  /** 模擬 Yahoo 分鐘線：過去幾天從日 K 推出 09:00–13:30 的路徑，今天用盤中隨機漫步 */
+  function yahooChart(code, base) {
+    var s = BY_CODE[code];
+    var days = base === 1 ? 4 : 21;
+    var bars = daily(code).slice(-days);
+    var ts = [], O = [], H = [], L = [], Cl = [], V = [];
+    function push(ymd, mins, o, h, l, c, v) {
+      ts.push(Date.UTC(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8), 1, mins) / 1000); // 09:00 台北 = 01:00 UTC
+      O.push(o); H.push(h); L.push(l); Cl.push(c); V.push(v * 1000);
+    }
+    bars.forEach(function (b) {
+      var r = rng(hash('min:' + code + b[0] + ':' + base));
+      var n = Math.floor(270 / base), p = b[1];
+      for (var i = 0; i < n; i++) {
+        var left = n - i;
+        var target = p + (b[4] - p) / left + gauss(r) * (b[2] - b[3]) * 0.08;
+        target = Math.min(b[2], Math.max(b[3], target));
+        var c = i === n - 1 ? b[4] : snap(target, s.index);
+        var hi = snap(Math.min(b[2], Math.max(p, c) * (1 + Math.abs(gauss(r)) * 0.001)), s.index);
+        var lo = snap(Math.max(b[3], Math.min(p, c) * (1 - Math.abs(gauss(r)) * 0.001)), s.index);
+        push(b[0], i * base, p, hi, lo, c, Math.max(1, Math.round(b[5] / n * (0.4 + r() * 1.2))));
+        p = c;
+      }
+    });
+    // 今天：把盤中走勢最後 270 分鐘當成 09:00 起的分線
+    var q = intraday(code), key = code + q.date, st = intraCache[key];
+    var ser = st ? st.series.slice(-270) : [];
+    for (var i = 0; i < ser.length; i += base) {
+      var chunk = ser.slice(i, i + base), o = i > 0 ? ser[i - 1][1] : q.open;
+      var hi = o, lo = o;
+      chunk.forEach(function (x) { hi = Math.max(hi, x[1]); lo = Math.min(lo, x[1]); });
+      var vol = chunk[chunk.length - 1][2] - (i > 0 ? ser[i - 1][2] : chunk[0][2]);
+      push(q.date, i, o, hi, lo, chunk[chunk.length - 1][1], Math.max(0, vol));
+    }
+    return { chart: { result: [{ meta: { gmtoffset: 28800 }, timestamp: ts, indicators: { quote: [{ open: O, high: H, low: L, close: Cl, volume: V }] } }], error: null } };
+  }
+
   function misMsg(code, ex) {
     var s = BY_CODE[code];
     if (!s || s.market !== ex) return null;
@@ -192,6 +229,9 @@
         var b = daily(x[0]); var last = b[b.length - 1];
         return { SecuritiesCompanyCode: x[0], CompanyName: x[1], Close: String(last[4]) };
       });
+    } else if (u.indexOf('finance/chart/') >= 0) {
+      var ym2 = u.match(/chart\/([0-9A-Z]+)\.TWO?\?interval=(\d+)m/);
+      body = ym2 && BY_CODE[ym2[1]] ? yahooChart(ym2[1], +ym2[2]) : { chart: { result: null, error: { code: 'Not Found' } } };
     } else if (u.indexOf('STOCK_DAY') >= 0 || u.indexOf('tradingStock') >= 0) {
       var code = (u.match(/(?:stockNo|code)=([0-9A-Z]+)/) || [])[1];
       var dm = u.match(/date=(\d{4})\/?(\d{2})/);

@@ -8,9 +8,17 @@
     user: null, account: null, watchlist: [], quotes: {}, market: null, config: null,
     lastPx: {}, view: null, params: {}, pollAt: 0, busy: false,
     trade: { symbol: localStorage.getItem('twsim-last-symbol') || '', side: 'BUY', type: 'LIMIT', price: '', qty: 1, unit: 'lot' },
-    ordersFilter: 'pending', kRange: 60, openOrders: {}
+    ordersFilter: 'pending', kRange: 60, openOrders: {}, kPeriod: (function () { try { return localStorage.getItem('twsim-kp') || 'D'; } catch (e) { return 'D'; } })(),
+    kMain: 'MA', kSub: 'VOL'
   };
   var appEl = document.getElementById('app');
+  (function () {
+    var v = '';
+    try { v = localStorage.getItem('twsim-kind') || ''; } catch (e) {}
+    var p = v.split(',');
+    if (p[0] === 'BOLL') S.kMain = 'BOLL';
+    if (['KD', 'MACD', 'RSI'].indexOf(p[1]) >= 0) S.kSub = p[1];
+  })();
 
   /* ================= 工具 ================= */
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -727,6 +735,25 @@
 
   /* ================= 個股 ================= */
   var chart = null;
+  var KP_LIST = [['1', '1分'], ['3', '3分'], ['5', '5分'], ['15', '15分'], ['30', '30分'], ['60', '60分'], ['135', '135分'], ['D', '日'], ['W', '週'], ['M', '月']];
+  /** 日 K 合併成週 K / 月 K（日期用該週 / 該月第一個交易日） */
+  function groupBars(bars, p) {
+    var out = [], cur = null, curKey = '';
+    bars.forEach(function (b) {
+      var d = new Date(Date.UTC(+b[0].slice(0, 4), +b[0].slice(4, 6) - 1, +b[0].slice(6, 8)));
+      var key = p === 'M' ? b[0].slice(0, 6) : String(Math.floor((d.getTime() / 86400000 + 3) / 7)); // 週一開始
+      if (key !== curKey) { cur = [b[0], b[1], b[2], b[3], b[4], b[5]]; out.push(cur); curKey = key; return; }
+      cur[2] = Math.max(cur[2], b[2]); cur[3] = Math.min(cur[3], b[3]); cur[4] = b[4]; cur[5] += b[5];
+    });
+    return out;
+  }
+  function kDate(k) {
+    var p = S.kPeriod || 'D';
+    if (k.length >= 12) return +k.slice(4, 6) + '/' + +k.slice(6, 8) + ' ' + k.slice(8, 10) + ':' + k.slice(10, 12);
+    if (p === 'M') return k.slice(0, 4) + '/' + k.slice(4, 6);
+    return k.slice(0, 4) + '/' + k.slice(4, 6) + '/' + k.slice(6) + (p === 'W' ? ' 週' : '');
+  }
+
   var Stock = {
     sym: '', bars: [], intra: null, info: null, tab: 'intraday',
     enter: function (r) {
@@ -743,7 +770,7 @@
       api('history', { symbol: this.sym, months: 12 }).then(function (h) {
         cset('~bars:' + r.arg, h.bars || []);
         self.bars = h.bars || [];
-        if (S.view === Stock && self.sym === r.arg && self.tab === 'kline' && chart) chart.setData(self.bars, S.kRange);
+        if (S.view === Stock && self.sym === r.arg && self.tab === 'kline' && chart) self.drawChart();
       }).catch(function () {});
       capi('info:' + this.sym, 'stockInfo', { symbol: this.sym }).then(function (info) {
         self.info = info;
@@ -755,6 +782,7 @@
     poll: function () {
       var self = this;
       if (S.oldBackend) return api('quotes', { symbols: this.sym }).then(function (q) { Object.assign(S.quotes, q); if (S.view === Stock) self.render(true); });
+      if (self.tab === 'kline' && /^\d/.test(S.kPeriod || 'D')) self.loadKbars();
       return api('intraday', { symbol: this.sym }).then(function (it) {
         self.intra = it;
         var nq = it.quote;
@@ -805,7 +833,30 @@
       if (this.tab === 'intraday') {
         var cv = document.getElementById('ic');
         if (cv) Charts.drawIntraday(cv, this.intra);
-      } else if (chart) chart.setData(this.bars, S.kRange);
+      } else if (chart) {
+        var kd = this.kData();
+        chart.setData(kd, (S.kPeriod || 'D') === 'D' ? S.kRange : 80);
+        var src = document.getElementById('k-src');
+        if (src) src.textContent = this.kSrc || '';
+      }
+    },
+    /** 目前選的週期要畫的 K 棒 */
+    kData: function () {
+      var p = S.kPeriod || 'D';
+      this.kSrc = '';
+      if (p === 'D') return this.bars;
+      if (p === 'W' || p === 'M') return groupBars(this.bars, p);
+      var d = cget('~kb:' + this.sym + ':' + p);
+      if (!d) return [];
+      if (d.source === 'local') this.kSrc = '・只有今天的資料';
+      return d.bars;
+    },
+    loadKbars: function () {
+      var p = S.kPeriod || 'D', sym = this.sym, self = this;
+      if (!/^\d/.test(p) || S.oldBackend) return Promise.resolve();
+      return capi('~kb:' + sym + ':' + p, 'kbars', { symbol: sym, period: Number(p) }).then(function () {
+        if (S.view === Stock && self.sym === sym && self.tab === 'kline' && (S.kPeriod || 'D') === p) self.drawChart();
+      }).catch(function (e) { toast(e.message, 'err'); });
     },
     render: function (partial) {
       var q = S.quotes[this.sym];
@@ -817,13 +868,25 @@
       }
       var self = this;
       var ranges = [[40, '2月'], [60, '3月'], [120, '6月'], [250, '1年']];
+      var kp = S.kPeriod || 'D';
+      var periods = S.oldBackend ? KP_LIST.filter(function (x) { return !/^\d/.test(x[0]); }) : KP_LIST;
       var chartArea = this.tab === 'intraday'
         ? '<div class="k-legend"><span class="muted">' + term('intraday', '今日走勢') + '　虛線 = 昨收</span></div><canvas class="k-canvas" id="ic" style="height:240px"></canvas>'
-        : '<div class="k-tools"><span class="muted" style="font-size:12px;margin-right:auto">' + term('kline', '日K') + '・' + term('ma', '均線') + '</span>' + ranges.map(function (r) {
-          return '<button class="chip ' + (S.kRange === r[0] ? 'on' : '') + '" data-krange="' + r[0] + '">' + r[1] + '</button>';
-        }).join('') + '</div><div class="k-legend num" id="k-legend"></div><canvas class="k-canvas" id="kc"></canvas>';
+        : '<div class="kp-row">' + periods.map(function (x) {
+          return '<button class="kp ' + (kp === x[0] ? 'on' : '') + '" data-kp="' + x[0] + '">' + x[1] + '</button>';
+        }).join('') + '</div>' +
+          '<div class="ind-row"><span class="lbl">主圖</span>' + [['MA', '均線'], ['BOLL', '布林']].map(function (x) {
+            return '<button class="ind ' + (S.kMain === x[0] ? 'on' : '') + '" data-kmain="' + x[0] + '">' + x[1] + '</button>';
+          }).join('') + '<span class="lbl" style="margin-left:6px">副圖</span>' + [['VOL', '量'], ['KD', 'KD'], ['MACD', 'MACD'], ['RSI', 'RSI']].map(function (x) {
+            return '<button class="ind ' + (S.kSub === x[0] ? 'on' : '') + '" data-ksub="' + x[0] + '">' + x[1] + '</button>';
+          }).join('') + '</div>' +
+          '<div class="k-tools"><span class="muted" style="font-size:12px;margin-right:auto">' + term('kperiod', '週期') + '・' + term(S.kMain === 'BOLL' ? 'boll' : 'ma', S.kMain === 'BOLL' ? '布林' : '均線') +
+          (S.kSub !== 'VOL' ? '・' + term(S.kSub.toLowerCase(), S.kSub) : '') + '<span id="k-src"></span></span>' +
+          (kp === 'D' ? ranges.map(function (r) {
+            return '<button class="chip ' + (S.kRange === r[0] ? 'on' : '') + '" data-krange="' + r[0] + '">' + r[1] + '</button>';
+          }).join('') : '') + '</div><div class="k-legend num" id="k-legend"></div><canvas class="k-canvas" id="kc"></canvas>';
       var inner = '<div id="stock-head">' + this.headHtml() + '</div>' +
-        '<div class="seg-line"><button class="' + (this.tab === 'intraday' ? 'on' : '') + '" data-stab="intraday">走勢</button><button class="' + (this.tab === 'kline' ? 'on' : '') + '" data-stab="kline">日K</button>' +
+        '<div class="seg-line"><button class="' + (this.tab === 'intraday' ? 'on' : '') + '" data-stab="intraday">走勢</button><button class="' + (this.tab === 'kline' ? 'on' : '') + '" data-stab="kline">K線</button>' +
         '<button class="bell" data-act="alert-new">🔔 到價通知</button></div>' + chartArea +
         '<div class="section-h"><span>基本資料</span></div><div id="stock-info">' + this.infoHtml() + '</div>' +
         '<div class="section-h"><span>' + term('book', '最佳五檔') + '</span><span class="muted" style="font-weight:400;font-size:11px">點價格可直接下單</span></div>' +
@@ -838,15 +901,21 @@
       if (this.tab === 'kline') {
         var legend = document.getElementById('k-legend');
         chart = new Charts.Candle(document.getElementById('kc'), {
+          period: S.kPeriod || 'D', main: S.kMain, sub: S.kSub,
+          emptyText: /^\d/.test(S.kPeriod || 'D') ? '分 K 載入中…' : 'K 線資料載入中…',
           onHover: function (b, m, prevC) {
             if (!b) { legend.innerHTML = '<span class="muted">K 線資料載入中…</span>'; return; }
             var cc = cls(b[4] - (prevC || b[1]));
-            legend.innerHTML = '<span class="d">' + b[0].slice(0, 4) + '/' + b[0].slice(4, 6) + '/' + b[0].slice(6) + '</span>' +
+            legend.innerHTML = '<span class="d">' + kDate(b[0]) + '</span>' +
               '<span>開 <b class="' + cc + '">' + fp(b[1]) + '</b></span><span>高 <b class="' + cc + '">' + fp(b[2]) + '</b></span>' +
               '<span>低 <b class="' + cc + '">' + fp(b[3]) + '</b></span><span>收 <b class="' + cc + '">' + fp(b[4]) + '</b></span>' +
-              '<span style="color:' + Charts.colors.ma5 + '">MA5 ' + (m.ma5 ? fp(m.ma5) : '-') + '</span>' +
-              '<span style="color:' + Charts.colors.ma20 + '">MA20 ' + (m.ma20 ? fp(m.ma20) : '-') + '</span>' +
-              '<span style="color:' + Charts.colors.ma60 + '">MA60 ' + (m.ma60 ? fp(m.ma60) : '-') + '</span>';
+              (m.main === 'BOLL'
+                ? '<span style="color:' + Charts.colors.ma5 + '">中 ' + (m.ma20 ? fp(m.ma20) : '-') + '</span>' +
+                  '<span style="color:' + Charts.colors.ma20 + '">上 ' + (m.bup ? fp(m.bup) : '-') + '</span>' +
+                  '<span style="color:' + Charts.colors.ma60 + '">下 ' + (m.bdn ? fp(m.bdn) : '-') + '</span>'
+                : '<span style="color:' + Charts.colors.ma5 + '">MA5 ' + (m.ma5 ? fp(m.ma5) : '-') + '</span>' +
+                  '<span style="color:' + Charts.colors.ma20 + '">MA20 ' + (m.ma20 ? fp(m.ma20) : '-') + '</span>' +
+                  '<span style="color:' + Charts.colors.ma60 + '">MA60 ' + (m.ma60 ? fp(m.ma60) : '-') + '</span>');
           }
         });
       }
@@ -1818,7 +1887,17 @@
       if (S.trade.credit) { S.trade.unit = 'lot'; if (S.trade.qty > 50) S.trade.qty = 1; }
       Trade.render(); return;
     }
-    if ((d = t.closest('[data-stab]'))) { Stock.tab = d.dataset.stab; Stock.render(); return; }
+    if ((d = t.closest('[data-stab]'))) { Stock.tab = d.dataset.stab; Stock.render(); if (Stock.tab === 'kline') Stock.loadKbars(); return; }
+    if ((d = t.closest('[data-kmain],[data-ksub]')) && S.view === Stock) {
+      if (d.dataset.kmain) S.kMain = d.dataset.kmain; else S.kSub = d.dataset.ksub;
+      try { localStorage.setItem('twsim-kind', S.kMain + ',' + S.kSub); } catch (e) {}
+      Stock.render(); return;
+    }
+    if ((d = t.closest('[data-kp]')) && S.view === Stock) {
+      S.kPeriod = d.dataset.kp;
+      try { localStorage.setItem('twsim-kp', S.kPeriod); } catch (e) {}
+      Stock.render(); Stock.loadKbars(); return;
+    }
     if ((d = t.closest('[data-rtab]'))) { Rank.tab = d.dataset.rtab; Rank.render(); Rank.load(); return; }
     if ((d = t.closest('[data-memo]'))) { Journal.edit(d.dataset.memo); return; }
     if ((d = t.closest('[data-alert-del]'))) {

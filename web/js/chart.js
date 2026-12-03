@@ -70,13 +70,74 @@
     canvas.addEventListener('touchend', function () { self.hover = -1; self.draw(); });
   }
 
+  /* ---------- 技術指標 ---------- */
+  function ema(arr, n) {
+    var out = [], k = 2 / (n + 1), prev = null;
+    for (var i = 0; i < arr.length; i++) {
+      var v = arr[i];
+      if (v == null) { out.push(null); continue; }
+      prev = prev == null ? v : v * k + prev * (1 - k);
+      out.push(prev);
+    }
+    return out;
+  }
+  /** 布林通道（20 日、2 倍標準差） */
+  function boll(bars, mid) {
+    var up = [], dn = [];
+    for (var i = 0; i < bars.length; i++) {
+      if (mid[i] == null) { up.push(null); dn.push(null); continue; }
+      var s = 0;
+      for (var j = i - 19; j <= i; j++) s += Math.pow(bars[j][4] - mid[i], 2);
+      var sd = Math.sqrt(s / 20);
+      up.push(mid[i] + 2 * sd); dn.push(mid[i] - 2 * sd);
+    }
+    return { up: up, dn: dn };
+  }
+  /** KD（9,3,3，台灣看盤軟體的算法） */
+  function kd(bars) {
+    var K = [], D = [], k = 50, d = 50;
+    for (var i = 0; i < bars.length; i++) {
+      var hh = -Infinity, ll = Infinity;
+      for (var j = Math.max(0, i - 8); j <= i; j++) { hh = Math.max(hh, bars[j][2]); ll = Math.min(ll, bars[j][3]); }
+      var rsv = hh > ll ? (bars[i][4] - ll) / (hh - ll) * 100 : 50;
+      k = k * 2 / 3 + rsv / 3; d = d * 2 / 3 + k / 3;
+      K.push(i >= 8 ? k : null); D.push(i >= 8 ? d : null);
+    }
+    return { k: K, d: D };
+  }
+  /** MACD（12,26,9）：DIF、MACD（訊號線）、OSC（柱狀） */
+  function macd(bars) {
+    var c = bars.map(function (b) { return b[4]; });
+    var e12 = ema(c, 12), e26 = ema(c, 26);
+    var dif = c.map(function (_, i) { return i >= 25 ? e12[i] - e26[i] : null; });
+    var sig = ema(dif, 9);
+    return { dif: dif, sig: sig, osc: dif.map(function (v, i) { return v == null || sig[i] == null ? null : v - sig[i]; }) };
+  }
+  /** RSI（Wilder 平滑） */
+  function rsi(bars, n) {
+    var out = [], ag = 0, al = 0;
+    for (var i = 0; i < bars.length; i++) {
+      if (i === 0) { out.push(null); continue; }
+      var ch = bars[i][4] - bars[i - 1][4], g = Math.max(ch, 0), l = Math.max(-ch, 0);
+      if (i <= n) { ag += g / n; al += l / n; } else { ag = (ag * (n - 1) + g) / n; al = (al * (n - 1) + l) / n; }
+      out.push(i >= n ? (al === 0 ? 100 : 100 - 100 / (1 + ag / al)) : null);
+    }
+    return out;
+  }
+
   Candle.prototype.setData = function (bars, visible) {
     this.bars = bars || [];
     this.visible = visible || 60;
-    this.ma5 = ma(this.bars, 5); this.ma20 = ma(this.bars, 20); this.ma60 = ma(this.bars, 60);
+    var b = this.bars;
+    this.ma5 = ma(b, 5); this.ma20 = ma(b, 20); this.ma60 = ma(b, 60);
+    var bb = boll(b, this.ma20);
+    var k = kd(b), m = macd(b);
+    this.ind = { bup: bb.up, bdn: bb.dn, k: k.k, d: k.d, dif: m.dif, sig: m.sig, osc: m.osc, rsi6: rsi(b, 6), rsi12: rsi(b, 12) };
     this.hover = -1;
     this.draw();
   };
+  /** main：'MA' 均線 / 'BOLL' 布林；sub：'VOL' / 'KD' / 'MACD' / 'RSI' */
+  Candle.prototype.setMode = function (main, sub) { this.opts.main = main; this.opts.sub = sub; this.draw(); };
 
   Candle.prototype.hoverAt = function (x) {
     if (!this.layout) return;
@@ -92,26 +153,28 @@
     var bars = this.bars || [];
     if (!bars.length) {
       ctx.fillStyle = C.axis; ctx.font = '13px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText('暫無 K 線資料', w / 2, h / 2);
+      ctx.fillText(this.opts.emptyText || '暫無 K 線資料', w / 2, h / 2);
       return;
     }
+    var main = this.opts.main || 'MA', sub = this.opts.sub || 'VOL', I = this.ind;
     var n = Math.min(this.visible, bars.length);
     var start = bars.length - n;
     var right = 46, left = 4, top = 8;
-    var volH = Math.round(h * 0.2), gap = 16;
-    var priceH = h - volH - gap - top - 14;
+    var subH = Math.round(h * (sub === 'VOL' ? 0.2 : 0.26)), gap = 18;
+    var priceH = h - subH - gap - top - 14;
     var slot = (w - left - right) / n;
     var bodyW = Math.max(1, Math.min(10, slot * 0.68));
-    var lo = Infinity, hi = -Infinity, vmax = 0;
-    for (var i = start; i < bars.length; i++) {
-      lo = Math.min(lo, bars[i][3]); hi = Math.max(hi, bars[i][2]); vmax = Math.max(vmax, bars[i][5]);
-      [this.ma5[i], this.ma20[i], this.ma60[i]].forEach(function (m) { if (m) { lo = Math.min(lo, m); hi = Math.max(hi, m); } });
+    var overlays = main === 'BOLL' ? [[this.ma20, C.ma5], [I.bup, C.ma20], [I.bdn, C.ma60]] : [[this.ma5, C.ma5], [this.ma20, C.ma20], [this.ma60, C.ma60]];
+    var lo = Infinity, hi = -Infinity, i;
+    for (i = start; i < bars.length; i++) {
+      lo = Math.min(lo, bars[i][3]); hi = Math.max(hi, bars[i][2]);
+      overlays.forEach(function (o) { var m = o[0][i]; if (m != null) { lo = Math.min(lo, m); hi = Math.max(hi, m); } });
     }
     var pad = (hi - lo) * 0.06 || hi * 0.01;
     lo -= pad; hi += pad;
     var y = function (v) { return top + (hi - v) / (hi - lo) * priceH; };
-    var volTop = top + priceH + gap;
-    var vy = function (v) { return volTop + volH - (v / (vmax || 1)) * volH; };
+    var subTop = top + priceH + gap;
+    var X = function (k) { return left + (k - start + 0.5) * slot; };
     this.layout = { left: left, slot: slot, n: n, start: start };
 
     // 格線與價格刻度
@@ -123,65 +186,119 @@
       ctx.fillStyle = C.axis; ctx.fillText(fmt(v), w - right + 4, yy);
     });
     ctx.strokeStyle = C.grid;
-    ctx.beginPath(); ctx.moveTo(left, volTop - gap / 2 + 0.5); ctx.lineTo(w - right, volTop - gap / 2 + 0.5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(left, subTop - gap / 2 + 0.5); ctx.lineTo(w - right, subTop - gap / 2 + 0.5); ctx.stroke();
 
-    // 日期刻度（每月第一根）
+    // 時間刻度：日 K / 週 K 每月一條、月 K 每年一條、分 K 每天一條（只有一天時每小時一條）
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    var lastMonth = '';
+    var minute = bars[start][0].length >= 12;
+    var oneDay = minute && bars[start][0].slice(0, 8) === bars[bars.length - 1][0].slice(0, 8);
+    var monthly = this.opts.period === 'M';
+    var group = function (k) { return oneDay ? k.slice(8, 10) : minute ? k.slice(0, 8) : monthly ? k.slice(0, 4) : k.slice(4, 6); };
+    var label = function (k) { return oneDay ? +k.slice(8, 10) + ':00' : minute ? +k.slice(4, 6) + '/' + +k.slice(6, 8) : monthly ? k.slice(0, 4) : +k.slice(4, 6) + '月'; };
+    var lastG = '', lastX = -99;
     for (i = start; i < bars.length; i++) {
-      var mo = bars[i][0].slice(4, 6);
-      if (mo !== lastMonth && i > start + 2) {
-        var xx = left + (i - start + 0.5) * slot;
-        ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(Math.round(xx) + 0.5, top); ctx.lineTo(Math.round(xx) + 0.5, volTop + volH); ctx.stroke();
-        ctx.fillStyle = C.axis; ctx.fillText(+mo + '月', xx, top + priceH + 2);
+      var g = group(bars[i][0]);
+      if (g !== lastG && i > start + 1) {
+        var xx = X(i);
+        ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(Math.round(xx) + 0.5, top); ctx.lineTo(Math.round(xx) + 0.5, subTop + subH); ctx.stroke();
+        if (xx - lastX > 34) { ctx.fillStyle = C.axis; ctx.fillText(label(bars[i][0]), xx, top + priceH + 2); lastX = xx; }
       }
-      lastMonth = mo;
+      lastG = g;
     }
 
-    // K 棒與量
+    // K 棒
+    var colOf = function (k) {
+      var b = bars[k], prevC = k > 0 ? bars[k - 1][4] : b[1];
+      return b[4] > b[1] ? C.up : b[4] < b[1] ? C.down : (b[4] >= prevC ? C.up : C.down);
+    };
     for (i = start; i < bars.length; i++) {
-      var b = bars[i];
-      var cx = left + (i - start + 0.5) * slot;
-      var prevC = i > 0 ? bars[i - 1][4] : b[1];
-      var col = b[4] > b[1] ? C.up : b[4] < b[1] ? C.down : (b[4] >= prevC ? C.up : C.down);
+      var b = bars[i], cx = X(i), col = colOf(i);
       ctx.strokeStyle = col; ctx.fillStyle = col;
       ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, y(b[2])); ctx.lineTo(Math.round(cx) + 0.5, y(b[3])); ctx.stroke();
       var y1 = y(Math.max(b[1], b[4])), y2 = y(Math.min(b[1], b[4]));
       ctx.fillRect(cx - bodyW / 2, y1, bodyW, Math.max(1, y2 - y1));
-      ctx.globalAlpha = 0.55;
-      ctx.fillRect(cx - bodyW / 2, vy(b[5]), bodyW, volTop + volH - vy(b[5]));
-      ctx.globalAlpha = 1;
     }
 
-    // 均線
-    var self = this;
-    [[this.ma5, C.ma5], [this.ma20, C.ma20], [this.ma60, C.ma60]].forEach(function (pair) {
-      ctx.strokeStyle = pair[1]; ctx.lineWidth = 1.2; ctx.beginPath();
+    // 主圖疊加：均線或布林通道
+    var line = function (arr, color, yf) {
+      ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.beginPath();
       var started = false;
       for (var k = start; k < bars.length; k++) {
-        var m = pair[0][k];
+        var m = arr[k];
         if (m == null) continue;
-        var px = left + (k - start + 0.5) * slot, py = y(m);
-        if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
+        if (!started) { ctx.moveTo(X(k), yf(m)); started = true; } else ctx.lineTo(X(k), yf(m));
       }
       ctx.stroke(); ctx.lineWidth = 1;
-    });
+    };
+    overlays.forEach(function (o) { line(o[0], o[1], y); });
+
+    // 副圖
+    var hi2 = this.hover >= 0 ? this.hover : bars.length - 1;
+    var sy, sLo, sHi;
+    var subLabel = '';
+    var f2 = function (v) { return v == null ? '-' : v.toFixed(2); };
+    if (sub === 'VOL') {
+      var vmax = 0;
+      for (i = start; i < bars.length; i++) vmax = Math.max(vmax, bars[i][5]);
+      sy = function (v) { return subTop + subH - (v / (vmax || 1)) * subH; };
+      ctx.globalAlpha = 0.6;
+      for (i = start; i < bars.length; i++) { ctx.fillStyle = colOf(i); ctx.fillRect(X(i) - bodyW / 2, sy(bars[i][5]), bodyW, subTop + subH - sy(bars[i][5])); }
+      ctx.globalAlpha = 1;
+      subLabel = [['量 ' + Math.round(bars[hi2][5]).toLocaleString(), C.axis]];
+    } else {
+      if (sub === 'MACD') {
+        sLo = Infinity; sHi = -Infinity;
+        for (i = start; i < bars.length; i++) [I.dif[i], I.sig[i], I.osc[i]].forEach(function (v) { if (v != null) { sLo = Math.min(sLo, v); sHi = Math.max(sHi, v); } });
+        if (!isFinite(sLo)) { sLo = -1; sHi = 1; }
+        var m2 = Math.max(Math.abs(sLo), Math.abs(sHi)) || 1; sLo = -m2; sHi = m2;
+      } else { sLo = 0; sHi = 100; }
+      sy = function (v) { return subTop + (sHi - v) / (sHi - sLo) * subH; };
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = C.axis;
+      var guides = sub === 'KD' ? [20, 80] : sub === 'RSI' ? [30, 70] : [0];
+      guides.forEach(function (v) {
+        var yy = Math.round(sy(v)) + 0.5;
+        ctx.strokeStyle = C.grid; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(w - right, yy); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillText(String(v), w - right + 4, yy);
+      });
+      if (sub === 'KD') {
+        line(I.k, C.ma5, sy); line(I.d, C.ma20, sy);
+        subLabel = [['K ' + f2(I.k[hi2]), C.ma5], ['D ' + f2(I.d[hi2]), C.ma20]];
+      } else if (sub === 'RSI') {
+        line(I.rsi6, C.ma5, sy); line(I.rsi12, C.ma20, sy);
+        subLabel = [['RSI6 ' + f2(I.rsi6[hi2]), C.ma5], ['RSI12 ' + f2(I.rsi12[hi2]), C.ma20]];
+      } else {
+        for (i = start; i < bars.length; i++) {
+          var o = I.osc[i];
+          if (o == null) continue;
+          ctx.fillStyle = o >= 0 ? C.up : C.down; ctx.globalAlpha = 0.7;
+          ctx.fillRect(X(i) - bodyW / 2, Math.min(sy(o), sy(0)), bodyW, Math.max(1, Math.abs(sy(o) - sy(0))));
+          ctx.globalAlpha = 1;
+        }
+        line(I.dif, C.ma5, sy); line(I.sig, C.ma20, sy);
+        subLabel = [['DIF ' + f2(I.dif[hi2]), C.ma5], ['MACD ' + f2(I.sig[hi2]), C.ma20], ['OSC ' + f2(I.osc[hi2]), C.axis]];
+      }
+    }
+    // 副圖數值標籤（左上角）
+    ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    var lx = left + 2;
+    subLabel.forEach(function (p) { ctx.fillStyle = p[1]; ctx.fillText(p[0], lx, subTop + 2); lx += ctx.measureText(p[0]).width + 10; });
 
     // 十字線
-    var hi2 = this.hover >= 0 ? this.hover : bars.length - 1;
     if (this.hover >= 0) {
       var hb = bars[this.hover];
-      var hx = Math.round(left + (this.hover - start + 0.5) * slot) + 0.5;
+      var hx = Math.round(X(this.hover)) + 0.5;
       var hy = Math.round(y(hb[4])) + 0.5;
       ctx.strokeStyle = C.cross; ctx.setLineDash([3, 3]);
-      ctx.beginPath(); ctx.moveTo(hx, top); ctx.lineTo(hx, volTop + volH); ctx.moveTo(left, hy); ctx.lineTo(w - right, hy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(hx, top); ctx.lineTo(hx, subTop + subH); ctx.moveTo(left, hy); ctx.lineTo(w - right, hy); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = C.tipBg; ctx.fillRect(w - right, hy - 8, right, 16);
       ctx.fillStyle = C.tipFg; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillText(fmt(hb[4]), w - right + 4, hy);
     }
     if (this.opts.onHover) {
-      this.opts.onHover(bars[hi2], { ma5: self.ma5[hi2], ma20: self.ma20[hi2], ma60: self.ma60[hi2] }, hi2 > 0 ? bars[hi2 - 1][4] : null);
+      this.opts.onHover(bars[hi2], { ma5: this.ma5[hi2], ma20: this.ma20[hi2], ma60: this.ma60[hi2], bup: I.bup[hi2], bdn: I.bdn[hi2], main: main },
+        hi2 > 0 ? bars[hi2 - 1][4] : null);
     }
   };
 
@@ -285,5 +402,5 @@
     ctx.globalAlpha = 1;
   }
 
-  window.Charts = { Candle: Candle, drawLine: drawLine, drawIntraday: drawIntraday, colors: C, setTheme: setTheme };
+  window.Charts = { Candle: Candle, calc: { ma: ma, ema: ema, kd: kd, macd: macd, rsi: rsi, boll: boll }, drawLine: drawLine, drawIntraday: drawIntraday, colors: C, setTheme: setTheme };
 })();
