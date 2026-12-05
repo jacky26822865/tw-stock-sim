@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const GasSim = require('../web/js/gas-sim.js');
 
-const GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Social.js', 'Setup.js'];
+const GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Social.js', 'After.js', 'Setup.js'];
 
 function boot(props) {
   const env = GasSim.createEnv();
@@ -143,6 +143,54 @@ test('分鐘 K 線：1／3／5／15／30／60／135 分，從 09:00 對齊', () 
   const agg2 = ctx.aggregateBars_([['202612031329', 1, 1, 1, 1, 1], ['202612031330', 2, 2, 2, 2, 1]], 135);
   assert.strictEqual(agg2.length, 1);
   assert.strictEqual(agg2[0][0], '202612031115');
+});
+
+test('盤後資料：三大法人、資券、集保、董監、營收、EPS、股利、基本資料、類股排行', () => {
+  const { ok, call, ctx } = boot({ ALWAYS_OPEN: 'true' });
+  ctx.refreshStockList();
+  const ins = ok({ action: 'afterHours', symbol: '2330', kind: 'insti' });
+  assert.strictEqual(ins.data.length, 5);
+  for (const d of ins.data) { assert.match(d.date, /^\d{8}$/); assert.ok(Math.abs(d.total - (d.foreign + d.trust + d.dealer)) <= 2); }
+  assert.ok(ins.data[0].date > ins.data[4].date);
+  const otcIns = ok({ action: 'afterHours', symbol: '6488', kind: 'insti' });
+  assert.strictEqual(otcIns.data.length, 5);
+  assert.ok(otcIns.data.some(d => d.foreign !== 0));
+  const mg = ok({ action: 'afterHours', symbol: '2330', kind: 'margin' }).data[0];
+  assert.ok(mg.mBal > 0 && mg.mPrev > 0 && mg.sBal >= 0);
+  assert.ok(ok({ action: 'afterHours', symbol: '6488', kind: 'margin' }).data[0].mBal > 0);
+  const h = ok({ action: 'afterHours', symbol: '2330', kind: 'holders' }).data;
+  assert.strictEqual(h.length, 16);
+  assert.strictEqual(h[15][0], 17);
+  const dir = ok({ action: 'afterHours', symbol: '2330', kind: 'directors' }).data;
+  assert.strictEqual(dir[0].title, '董事長');
+  assert.ok(dir.some(d => d.pledged > 0));
+  const rev = ok({ action: 'afterHours', symbol: '2330', kind: 'revenue' }).data[0];
+  assert.strictEqual(rev.ym, '115/11'); assert.ok(rev.rev > 0 && rev.cum > 0);
+  const eps = ok({ action: 'afterHours', symbol: '6488', kind: 'eps' }).data[0];
+  assert.ok(eps.eps > 0 && eps.revenue > 0 && eps.net > 0);
+  const dv = ok({ action: 'afterHours', symbol: '2330', kind: 'dividend' }).data;
+  assert.strictEqual(dv.length, 3); assert.ok(dv[0].cash > 0);
+  const pf = ok({ action: 'afterHours', symbol: '2330', kind: 'profile' }).data[0];
+  assert.strictEqual(pf['董事長'], '陳○○'); assert.ok(pf['上市日期']);
+  // ETF 沒有財報 → null
+  assert.strictEqual(ok({ action: 'afterHours', symbol: '0050', kind: 'eps' }).data, null);
+  assert.ok(!call({ action: 'afterHours', symbol: '2330', kind: 'hack' }).ok);
+  // 第二次查別檔不會再抓（整包已拆進快取）
+  let fetches = 0;
+  const orig = ctx.UrlFetchApp.fetch;
+  ctx.UrlFetchApp.fetch = (u, o) => { fetches++; return orig(u, o); };
+  ok({ action: 'afterHours', symbol: '2317', kind: 'revenue' });
+  ok({ action: 'afterHours', symbol: '2317', kind: 'insti' });
+  ctx.UrlFetchApp.fetch = orig;
+  assert.strictEqual(fetches, 0);
+  // 類股 / 排行
+  const mt = ok({ action: 'marketTable' });
+  assert.ok(mt.rows.length > 30);
+  const i = (c) => mt.cols.indexOf(c);
+  const tsmc = mt.rows.find(r => r[0] === '2330');
+  assert.ok(tsmc[i('volume')] > 0 && tsmc[i('valueM')] > 0);
+  assert.strictEqual(tsmc[i('industry')], '半導體業');
+  assert.ok(mt.rows.some(r => r[i('otc')] === 1));
 });
 
 test('市價買進 → 部分賣出 → 損益與現金一致', () => {

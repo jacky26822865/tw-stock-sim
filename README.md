@@ -24,6 +24,10 @@
 | --- | --- | --- | --- |
 | ![](docs/screenshots/01d-groups.png) | ![](docs/screenshots/21-trade-classic.png) | ![](docs/screenshots/18-trade-ladder.png) | ![](docs/screenshots/16-layout-settings.png) |
 
+| 個股盤後 | 類股報價 | | |
+| --- | --- | --- | --- |
+| ![](docs/screenshots/21-after.png) | ![](docs/screenshots/24-market.png) | | |
+
 | 交易日記 | 新手任務 | 排行榜 | 比賽模式 |
 | --- | --- | --- | --- |
 | ![](docs/screenshots/07-journal.png) | ![](docs/screenshots/08-missions.png) | ![](docs/screenshots/11-rank.png) | ![](docs/screenshots/13-contest.png) |
@@ -39,6 +43,9 @@
 - 個股頁：**當日走勢圖**（每分鐘一點）、最佳五檔
 - **K 線週期**：1 / 3 / 5 / 15 / 30 / 60 / 135 分、日、週、月（分 K 來自 Yahoo 奇摩股市公開圖表資料，1 分約 5 天、其他約 1 個月；抓不到時用今天記錄的走勢）
 - **技術指標**：主圖 均線（MA5/20/60）或布林通道，副圖 成交量 / KD / MACD / RSI，十字線同步顯示數值
+- **個股盤後**：三大法人近 5 日買賣超、資券變化、集保股權分佈與大戶比例、董監持股與質押、月營收、損益表與累計 EPS、歷年股利、公司基本資料（證交所、櫃買中心、集保、公開資訊觀測站的公開資料，收盤後更新）
+- **類股報價**：上市 / 上櫃類股漲跌（成交值加權）、漲跌家數；盤後排行（漲幅、跌幅、成交量、成交值）、ETF 排行
+- 自選長清單拖曳到頂端或底部會自動捲動
 - **個股基本資料**：產業別、本益比、殖利率、股價淨值比、近 3 月 / 近 1 年漲跌、一年高低點
 
 **交易**
@@ -82,6 +89,7 @@ gas/            Apps Script 後端（clasp 的 rootDir）
   Trade.js      下單、撮合、刪單、失效
   Api.js        doGet / doPost 路由、帳號、庫存、排行榜
   Social.js     新手任務、到價通知、比賽模式、玩家持股
+  After.js      盤後資料（三大法人、資券、集保、董監、營收、財報、股利）、類股報價
   Setup.js      初始化、觸發器、錯誤通知、試算表選單
 dist/
   apps-script-all-in-one.js   ← gas/ 全部合併成一個檔，手動貼到 Apps Script 用

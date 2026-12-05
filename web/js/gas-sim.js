@@ -191,6 +191,123 @@
     };
   }
 
+  /* ---------- 模擬盤後公開資料（三大法人、資券、集保、財報…），格式仿照真實資料集 ---------- */
+  function stocksOf(mk) { return UNIVERSE.filter(function (x) { return x[2] === mk && !/^00/.test(x[0]); }); }
+  function rnd(seed) { return rng(hash(seed)); }
+  function afterHoursSim(u) {
+    var today = ymdOf(new Date());
+    var m;
+    if ((m = u.match(/fund\/T86\?.*date=(\d{8})/))) {
+      var dow = new Date(Date.UTC(+m[1].slice(0, 4), +m[1].slice(4, 6) - 1, +m[1].slice(6, 8))).getUTCDay();
+      if (dow === 0 || dow === 6 || m[1] > today) return { stat: '很抱歉，沒有符合條件的資料!' };
+      return { stat: 'OK', fields: ['證券代號', '證券名稱', '外陸資買進股數(不含外資自營商)', '外陸資賣出股數(不含外資自營商)', '外陸資買賣超股數(不含外資自營商)',
+        '外資自營商買進股數', '外資自營商賣出股數', '外資自營商買賣超股數', '投信買進股數', '投信賣出股數', '投信買賣超股數', '自營商買賣超股數',
+        '自營商買進股數(自行買賣)', '自營商賣出股數(自行買賣)', '自營商買賣超股數(自行買賣)', '自營商買進股數(避險)', '自營商賣出股數(避險)', '自營商買賣超股數(避險)', '三大法人買賣超股數'],
+      data: UNIVERSE.filter(function (x) { return x[2] === 'tse'; }).map(function (x) {
+        var r = rnd('t86' + x[0] + m[1]), sc = 2000000 / Math.sqrt(x[3]);
+        var f = Math.round(gauss(r) * sc), t = Math.round(gauss(r) * sc * 0.2), d = Math.round(gauss(r) * sc * 0.15);
+        var c = function (v) { return v.toLocaleString('en-US'); };
+        return [x[0], x[1], c(Math.abs(f) * 2), c(Math.abs(f) * 2 - f), c(f), '0', '0', '0', c(Math.abs(t) * 2), c(Math.abs(t) * 2 - t), c(t), c(d),
+          '0', '0', '0', '0', '0', '0', c(f + t + d)];
+      }) };
+    }
+    if ((m = u.match(/3itrade_hedge_result\.php.*d=(\d+)\/(\d+)\/(\d+)/))) {
+      var ymd = (+m[1] + 1911) + m[2] + m[3];
+      var dw = new Date(Date.UTC(+ymd.slice(0, 4), +m[2] - 1, +m[3])).getUTCDay();
+      if (dw === 0 || dw === 6 || ymd > today) return { aaData: [] };
+      return { aaData: stocksOf('otc').map(function (x) {
+        var r = rnd('otc3' + x[0] + ymd), sc = 1500000 / Math.sqrt(x[3]);
+        var f = Math.round(gauss(r) * sc), t = Math.round(gauss(r) * sc * 0.3), d = Math.round(gauss(r) * sc * 0.2);
+        var row = [x[0], x[1]];
+        for (var i = 2; i < 24; i++) row.push('0');
+        row[10] = String(f); row[13] = String(t); row[22] = String(d); row[23] = String(f + t + d);
+        return row;
+      }) };
+    }
+    if (u.indexOf('MI_MARGN') >= 0 || u.indexOf('margin_balance') >= 0) {
+      var otcM = u.indexOf('tpex') >= 0;
+      return stocksOf(otcM ? 'otc' : 'tse').map(function (x) {
+        var r = rnd('mg' + x[0] + today), bal = Math.round(30000 / Math.sqrt(x[3]) * (1 + r() * 3)), prev = Math.round(bal * (0.95 + r() * 0.1));
+        var sb = Math.round(bal * r() * 0.1), sp = Math.round(sb * (0.9 + r() * 0.2));
+        if (otcM) return { SecuritiesCompanyCode: x[0], CompanyName: x[1], MarginPurchaseBalance: String(bal), MarginPurchaseBalancePrevious: String(prev), ShortSaleBalance: String(sb) };
+        return { '股票代號': x[0], '股票名稱': x[1], '融資買進': String(Math.round(bal * 0.05)), '融資賣出': String(Math.round(bal * 0.04)), '融資現金償還': '3',
+          '融資前日餘額': String(prev), '融資今日餘額': String(bal), '融資限額': String(bal * 20), '融券買進': String(Math.round(sb * 0.1)), '融券賣出': String(Math.round(sb * 0.12)),
+          '融券現券償還': '0', '融券前日餘額': String(sp), '融券今日餘額': String(sb), '融券限額': String(bal * 20), '資券互抵': String(Math.round(sb * 0.05)), '註記': '' };
+      });
+    }
+    if (u.indexOf('opendata.tdcc.com.tw') >= 0) {
+      var lines = ['資料日期,證券代號,持股分級,人數,股數,占集保庫存數比例%'];
+      var dd = today;
+      UNIVERSE.forEach(function (x) {
+        var r = rnd('tdcc' + x[0]), total = Math.round(8e9 / x[3] * (0.5 + r())), w = [], sum = 0;
+        for (var lv = 1; lv <= 15; lv++) { var v = lv === 15 ? 6 + r() * 6 : lv >= 12 ? 0.3 + r() * 0.6 : 0.2 + r() * 0.5; w.push(v); sum += v; }
+        var people = 0, ppl = [];
+        w.forEach(function (v, i) {
+          var sh = Math.round(total * v / sum);
+          var avg = [500, 3000, 7500, 12500, 17500, 25000, 35000, 45000, 75000, 150000, 300000, 500000, 700000, 900000, 5e6][i];
+          var n = Math.max(1, Math.round(sh / avg)); people += n;
+          ppl.push([i + 1, n, sh, (v / sum * 100).toFixed(2)]);
+        });
+        ppl.forEach(function (p) { lines.push([dd, x[0], p[0], p[1], p[2], p[3]].join(',')); });
+        lines.push([dd, x[0], 17, people, total, '100.00'].join(','));
+      });
+      return lines.join('\n');
+    }
+    if (u.indexOf('t187ap11_') >= 0) {
+      var titles = ['董事長', '董事', '董事', '獨立董事', '總經理', '副總經理'];
+      return stocksOf(u.indexOf('_O') >= 0 ? 'otc' : 'tse').reduce(function (acc, x) {
+        var r = rnd('dir' + x[0]);
+        titles.forEach(function (t, i) {
+          var sh = Math.round(r() * 5e7 / Math.sqrt(x[3]));
+          acc.push({ '資料年月': '11511', '公司代號': x[0], '公司名稱': x[1], '職稱': t, '姓名': t === '獨立董事' ? '獨立董事' + i : ['王', '林', '陳', '張', '李', '吳'][i] + '○○',
+            '目前持股': String(sh), '設質股數': String(i === 1 ? Math.round(sh * 0.2) : 0), '設質股數佔持股比例': i === 1 ? '20.00%' : '0.00%' });
+        });
+        return acc;
+      }, []);
+    }
+    if (u.indexOf('t187ap05_') >= 0) {
+      return stocksOf(u.indexOf('_O') >= 0 ? 'otc' : 'tse').map(function (x) {
+        var r = rnd('rev' + x[0]), rev = Math.round(5e9 / x[3] * x[3] / 50 * (0.5 + r())), mom = (r() - 0.45) * 30, yoy = (r() - 0.35) * 50;
+        return { '出表日期': '1151205', '資料年月': '115/11', '公司代號': x[0], '公司名稱': x[1], '產業別': INDUSTRY_OF[x[0]] || '24',
+          '營業收入-當月營收': String(rev), '營業收入-上月營收': String(Math.round(rev / (1 + mom / 100))), '營業收入-去年當月營收': String(Math.round(rev / (1 + yoy / 100))),
+          '營業收入-上月比較增減(%)': mom.toFixed(2), '營業收入-去年同月增減(%)': yoy.toFixed(2),
+          '累計營業收入-當月累計營收': String(rev * 11), '累計營業收入-去年累計營收': String(Math.round(rev * 11 / (1 + yoy / 120))), '累計營業收入-前期比較增減(%)': (yoy / 1.2).toFixed(2) };
+      });
+    }
+    if (u.indexOf('t187ap06_') >= 0) {
+      if (!/_ci$/.test(u)) return [];
+      return stocksOf(u.indexOf('_O_') >= 0 ? 'otc' : 'tse').map(function (x) {
+        var r = rnd('eps' + x[0]), rev = Math.round(x[3] * 4e5 * (0.5 + r()));
+        var gm = 0.2 + r() * 0.4, om = gm * (0.3 + r() * 0.5), nm = om * 0.8;
+        return { '出表日期': '1151110', '年度': '115', '季別': '3', '公司代號': x[0], '公司名稱': x[1], '營業收入': String(rev),
+          '營業毛利（毛損）淨額': String(Math.round(rev * gm)), '營業利益（損失）': String(Math.round(rev * om)), '本期淨利（淨損）': String(Math.round(rev * nm)),
+          '基本每股盈餘（元）': (x[3] * (0.02 + r() * 0.05)).toFixed(2) };
+      });
+    }
+    if (u.indexOf('t187ap45_') >= 0) {
+      return stocksOf(u.indexOf('_O') >= 0 ? 'otc' : 'tse').reduce(function (acc, x) {
+        var r = rnd('div' + x[0]);
+        [114, 113, 112].forEach(function (y) {
+          acc.push({ '公司代號': x[0], '公司名稱': x[1], '股利年度': String(y), '期別': '年度', '董事會決議（擬議）股利分派日': (y + 1) + '/03/12',
+            '股東配發-盈餘分配之現金股利(元/股)': (x[3] * (0.015 + r() * 0.03)).toFixed(4), '股東配發-法定盈餘公積發放之現金(元/股)': '0',
+            '股東配發-資本公積發放之現金(元/股)': '0', '股東配發-盈餘轉增資配股(元/股)': r() < 0.2 ? '0.5000' : '0' });
+        });
+        return acc;
+      }, []);
+    }
+    if (u.indexOf('mopsfin_t187ap03_O') >= 0) {
+      return stocksOf('otc').map(function (x) { return profileRow(x); });
+    }
+    return undefined;
+  }
+  function profileRow(x) {
+    var r = rnd('pf' + x[0]);
+    return { '公司代號': x[0], '公司名稱': x[1] + '股份有限公司', '公司簡稱': x[1], '產業別': INDUSTRY_OF[x[0]] || '24', '董事長': '陳○○', '總經理': '林○○',
+      '成立日期': String(1960 + Math.floor(r() * 50)) + '0315', '上市日期': String(1990 + Math.floor(r() * 30)) + '0901',
+      '實收資本額': String(Math.round(r() * 3e11)), '已發行普通股數或TDR原股發行股數': String(Math.round(r() * 3e10)), '住址': '台北市示範路 1 號', '網址': 'https://example.com',
+      '發言人': '張○○', '簽證會計師事務所': '示範聯合會計師事務所' };
+  }
+
   function roc(ymd) { return (+ymd.slice(0, 4) - 1911) + '/' + ymd.slice(4, 6) + '/' + ymd.slice(6, 8); }
 
   function simFetch(url) {
@@ -217,18 +334,24 @@
     } else if (u.indexOf('t187ap03_') >= 0) {
       var mk = u.indexOf('t187ap03_O') >= 0 ? 'otc' : 'tse';
       body = UNIVERSE.filter(function (x) { return x[2] === mk && !/^00/.test(x[0]); }).map(function (x) {
-        return { '公司代號': x[0], '產業別': INDUSTRY_OF[x[0]] || '24' };
+        return Object.assign(profileRow(x), { '產業別': INDUSTRY_OF[x[0]] || '24' });
       });
     } else if (u.indexOf('STOCK_DAY_ALL') >= 0) {
       body = UNIVERSE.filter(function (x) { return x[2] === 'tse'; }).map(function (x) {
         var b = daily(x[0]); var last = b[b.length - 1];
-        return { Code: x[0], Name: x[1], ClosingPrice: String(last[4]) };
+        var pv = b[b.length - 2] || last;
+        return { Code: x[0], Name: x[1], ClosingPrice: String(last[4]), Change: (last[4] >= pv[4] ? '+' : '') + (last[4] - pv[4]).toFixed(2),
+          TradeVolume: String(last[5] * 1000), TradeValue: String(Math.round(last[5] * 1000 * last[4])) };
       });
     } else if (u.indexOf('tpex_mainboard_daily_close_quotes') >= 0) {
       body = UNIVERSE.filter(function (x) { return x[2] === 'otc'; }).map(function (x) {
         var b = daily(x[0]); var last = b[b.length - 1];
-        return { SecuritiesCompanyCode: x[0], CompanyName: x[1], Close: String(last[4]) };
+        var pv = b[b.length - 2] || last;
+        return { SecuritiesCompanyCode: x[0], CompanyName: x[1], Close: String(last[4]), Change: (last[4] >= pv[4] ? '+' : '') + (last[4] - pv[4]).toFixed(2),
+          TradingShares: String(last[5] * 1000), TransactionAmount: String(Math.round(last[5] * 1000 * last[4])) };
       });
+    } else if ((body = afterHoursSim(u)) !== undefined) {
+      if (typeof body === 'string') { var txt = body; return { getResponseCode: function () { return 200; }, getContentText: function () { return txt; } }; }
     } else if (u.indexOf('finance/chart/') >= 0) {
       var ym2 = u.match(/chart\/([0-9A-Z]+)\.TWO?\?interval=(\d+)m/);
       body = ym2 && BY_CODE[ym2[1]] ? yahooChart(ym2[1], +ym2[2]) : { chart: { result: null, error: { code: 'Not Found' } } };

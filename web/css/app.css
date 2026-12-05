@@ -576,3 +576,45 @@ details.gl p { margin: 0 4px 14px; color: var(--text-2); line-height: 1.8; font-
 .ind-row .lbl { font-size: 11px; color: var(--muted); flex: none; }
 .ind { flex: none; height: 24px; padding: 0 9px; border-radius: 12px; font-size: 12px; font-weight: 700; color: var(--text-2); border: 1px solid var(--line); }
 .ind.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* ---------- 盤後 ---------- */
+.ah { padding: 4px 0 8px; }
+.ah-h { padding: 14px 14px 6px; font-weight: 800; font-size: 15px; color: var(--text); }
+.ah-h small { font-weight: 400; font-size: 12px; margin-left: 6px; }
+.ah-hl { display: flex; width: 100%; align-items: center; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--line-soft); font-size: 13.5px; text-align: left; }
+.ah-hl > span:first-child { color: var(--muted); min-width: 64px; }
+.ah-hl > span:nth-child(2) { flex: 1; }
+.ah-hl i { font-style: normal; color: var(--muted); }
+.ah-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 10px 12px; }
+.ah-btn { height: 40px; border-radius: 8px; background: var(--surface-2); color: var(--text); font-size: 13px; font-weight: 600; }
+.ah-btn:active { background: var(--line); }
+.ah-tbl { font-size: 13px; }
+.ah-tbl .tr { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
+.ah-tbl .tr span { text-align: right; }
+.ah-tbl .tr span:first-child { text-align: left; }
+.ah-tbl.left2 .tr span:nth-child(2) { text-align: left; }
+.ah-tbl.left1 .tr { grid-template-columns: 1.3fr 1fr 1fr .8fr; grid-auto-flow: row; }
+.ah-tbl .th { color: var(--muted); font-size: 12px; }
+.ah-sum { padding: 10px 0 0; font-size: 13.5px; text-align: right; }
+.bar-row { display: grid; grid-template-columns: 110px 1fr 62px 70px; align-items: center; gap: 8px; padding: 8px 0; font-size: 13px; border-bottom: 1px solid var(--line-soft); }
+.bar-row .bar { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.bar-row .bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.bar-row b, .bar-row small { text-align: right; }
+.bar-row small { color: var(--muted); }
+
+/* ---------- 類股報價 ---------- */
+.mk-tabs { display: flex; gap: 6px; padding: 10px 12px 6px; overflow-x: auto; scrollbar-width: none; }
+.mk-tabs::-webkit-scrollbar { display: none; }
+.mk-tabs button { flex: none; height: 32px; padding: 0 14px; border-radius: 16px; background: var(--surface-2); color: var(--text-2); font-weight: 700; font-size: 13px; }
+.mk-tabs button.on { background: var(--accent); color: #fff; }
+.mk-date { padding: 2px 14px 6px; font-size: 11.5px; color: var(--muted); }
+.mk-sort { display: flex; padding: 4px 12px 8px; overflow-x: auto; }
+.mk-sort .seg button { padding: 0 10px; }
+.mk-head, .mk-row { display: grid; grid-template-columns: 1.5fr 1fr 1fr 1fr; gap: 6px; padding: 0 14px; align-items: center; }
+.mk-head { height: 30px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
+.mk-head span:not(:first-child), .mk-row > span:not(:first-child) { text-align: right; }
+.mk-row { min-height: 50px; border-bottom: 1px solid var(--line-soft); font-size: 14px; cursor: pointer; }
+.mk-row:active { background: var(--surface-2); }
+.mk-row .nm { display: flex; flex-direction: column; font-weight: 600; min-width: 0; }
+.mk-row .nm small { font-weight: 400; font-size: 11px; color: var(--muted); }
+.mk-row i { font-style: normal; }

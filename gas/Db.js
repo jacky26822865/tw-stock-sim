@@ -7,7 +7,7 @@ var SCHEMA = {
   Orders: ['id', 'userId', 'symbol', 'name', 'side', 'type', 'limitPrice', 'shares', 'status', 'tradeDate',
     'fillPrice', 'amount', 'fee', 'tax', 'pnl', 'createdAt', 'filledAt', 'note', 'memo', 'credit', 'interest'],
   Quotes: ['symbol', 'market', 'name', 'price', 'prevClose', 'open', 'high', 'low', 'volume', 'bids', 'asks', 'date', 'time', 'updatedAt'],
-  Stocks: ['symbol', 'name', 'market', 'close', 'date', 'industry', 'pe', 'yield', 'pb'],
+  Stocks: ['symbol', 'name', 'market', 'close', 'date', 'industry', 'pe', 'yield', 'pb', 'change', 'volume', 'value'],
   Watchlist: ['userId', 'symbol', 'addedAt', 'grp', 'pos'],
   Equity: ['date', 'userId', 'equity'],
   Alerts: ['id', 'userId', 'symbol', 'name', 'cond', 'price', 'status', 'createdAt', 'triggeredAt', 'seen'],

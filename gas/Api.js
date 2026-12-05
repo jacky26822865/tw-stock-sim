@@ -31,6 +31,8 @@ var PUBLIC_ACTIONS = {
   history: function (p) { return getHistory(String(p.symbol), num_(p.months) || 6); },
   leaderboard: function () { return leaderboard_(); },
   intraday: function (p) { return getIntraday(String(p.symbol)); },
+  afterHours: function (p) { return afterHours(p.symbol, String(p.kind)); },
+  marketTable: function () { return marketTable_(); },
   kbars: function (p) { return getMinuteBars(String(p.symbol), p.period); },
   stockInfo: function (p) { return getStockInfo(String(p.symbol)); },
   profile: function (p) { return profile_(String(p.userId)); },

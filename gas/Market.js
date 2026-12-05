@@ -58,7 +58,8 @@ function refreshStockList() {
       JSON.parse(r1.getContentText()).forEach(function (x) {
         var code = x.Code || x['證券代號'];
         if (!code || !/^[0-9A-Z]{4,6}$/.test(code)) return;
-        rows.push({ symbol: code, name: (x.Name || x['證券名稱'] || '').trim(), market: 'tse', close: num_(x.ClosingPrice || x['收盤價']), date: today });
+        rows.push({ symbol: code, name: (x.Name || x['證券名稱'] || '').trim(), market: 'tse', close: num_(x.ClosingPrice || x['收盤價']), date: today,
+          change: num_(x.Change), volume: Math.round(num_(x.TradeVolume) / 1000), value: num_(x.TradeValue) });
       });
     }
   } catch (e) { console.warn('TWSE list failed', e); }
@@ -68,7 +69,8 @@ function refreshStockList() {
       JSON.parse(r2.getContentText()).forEach(function (x) {
         var code = x.SecuritiesCompanyCode || x.Code;
         if (!code || !/^[0-9A-Z]{4,6}$/.test(code)) return;
-        rows.push({ symbol: code, name: (x.CompanyName || x.Name || '').trim(), market: 'otc', close: num_(x.Close), date: today });
+        rows.push({ symbol: code, name: (x.CompanyName || x.Name || '').trim(), market: 'otc', close: num_(x.Close), date: today,
+          change: num_(x.Change), volume: Math.round(num_(x.TradingShares) / 1000), value: num_(x.TransactionAmount) });
       });
     }
   } catch (e) { console.warn('TPEx list failed', e); }
@@ -103,6 +105,7 @@ function refreshStockList() {
   if (rows.length) {
     table.replaceAll(rows);
     CacheService.getScriptCache().remove('stockmap');
+    CacheService.getScriptCache().remove('mtable');
   }
   return rows.length;
 }

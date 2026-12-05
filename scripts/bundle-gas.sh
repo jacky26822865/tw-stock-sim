@@ -9,7 +9,7 @@ out=dist/apps-script-all-in-one.js
   echo " * 台股模擬交易：Apps Script 後端（全部合併成一個檔案）"
   echo " * 這個檔案是 scripts/bundle-gas.sh 自動產生的，請改 gas/ 裡的原始檔。"
   echo " */"
-  for f in Config Util Db Market Trade Api Social Setup; do
+  for f in Config Util Db Market Trade Api Social After Setup; do
     echo ""
     echo "/* ==================== gas/$f.js ==================== */"
     echo ""

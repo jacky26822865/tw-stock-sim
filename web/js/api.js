@@ -8,7 +8,7 @@
   var cfg = window.APP_CONFIG || {};
   var params = new URLSearchParams(location.search);
   var demo = params.has('demo') || !cfg.API_URL;
-  var GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Social.js', 'Setup.js'];
+  var GAS_FILES = ['Config.js', 'Util.js', 'Db.js', 'Market.js', 'Trade.js', 'Api.js', 'Social.js', 'After.js', 'Setup.js'];
   var DEMO_KEY = 'twsim-demo-db-v1';
   var ready = null;
 
