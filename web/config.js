@@ -5,6 +5,6 @@
  */
 window.APP_CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbwofB0PxaHcDtdlBJhkdJVTyzNnrgDSOg8kqyq5PjLfo6torznHU2afmTkQ3uDuQCZF/exec',
-  POLL_OPEN_SEC: 10,     // 盤中多久更新一次報價
+  POLL_OPEN_SEC: 5,      // 盤中多久更新一次報價
   POLL_CLOSED_SEC: 60    // 收盤後多久更新一次
 };

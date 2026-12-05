@@ -2204,7 +2204,7 @@
   setInterval(function () {
     if (!S.token || S.busy || document.hidden || !S.view || !S.view.poll) return;
     var open = Api.demo || (S.market && S.market.status && S.market.status.open);
-    var every = (open ? CFG.POLL_OPEN_SEC || 10 : CFG.POLL_CLOSED_SEC || 60) * 1000;
+    var every = (open ? CFG.POLL_OPEN_SEC || 5 : CFG.POLL_CLOSED_SEC || 60) * 1000;
     if (Date.now() - S.pollAt < every) return;
     S.pollAt = Date.now();
     S.busy = true;

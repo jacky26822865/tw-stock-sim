@@ -117,7 +117,7 @@ clasp push                                    # 把 gas/ 推上去
 | `MIN_FEE` | `20` | 整股最低手續費 |
 | `MIN_FEE_ODD` | `1` | 零股最低手續費 |
 | `ALWAYS_OPEN` | `false` | `true` = 不管幾點都能成交（晚上想練習時用，用的是最後一筆價格） |
-| `QUOTE_TTL_SEC` | `15` | 報價快取秒數 |
+| `QUOTE_TTL_SEC` | `5` | 報價快取秒數 |
 | `DEFAULT_WATCH` | 12 檔熱門股 | 新帳號的預設自選股，例如 `["2330","0050"]` |
 | `MARGIN_RATIO` | `0.6` | 融資成數（借 6 成） |
 | `MARGIN_RATE` | `0.0645` | 融資年利率 |

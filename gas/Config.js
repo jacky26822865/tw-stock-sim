@@ -13,7 +13,7 @@ var APP = {
   TAX_RATE_ETF: 0.001,        // 證交稅（ETF，00 開頭）
   SESSION_START: 900,         // 開盤 09:00
   SESSION_END: 1330,          // 收盤 13:30
-  QUOTE_TTL_SEC: 15,          // 報價快取秒數，超過就重新抓
+  QUOTE_TTL_SEC: 5,           // 報價快取秒數，超過就重新抓
   TOKEN_DAYS: 30,             // 登入有效天數
   ALWAYS_OPEN: false,         // true = 不管時間都能成交（練習 / 示範用）
   DAYTRADE_TAX: 0.0015,       // 現股當沖證交稅（減半）
