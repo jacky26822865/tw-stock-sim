@@ -229,7 +229,9 @@
       return stocksOf(otcM ? 'otc' : 'tse').map(function (x) {
         var r = rnd('mg' + x[0] + today), bal = Math.round(30000 / Math.sqrt(x[3]) * (1 + r() * 3)), prev = Math.round(bal * (0.95 + r() * 0.1));
         var sb = Math.round(bal * r() * 0.1), sp = Math.round(sb * (0.9 + r() * 0.2));
-        if (otcM) return { SecuritiesCompanyCode: x[0], CompanyName: x[1], MarginPurchaseBalance: String(bal), MarginPurchaseBalancePrevious: String(prev), ShortSaleBalance: String(sb) };
+        if (otcM) return { Date: '1151204', SecuritiesCompanyCode: x[0], CompanyName: x[1], MarginPurchaseBalancePreviousDay: String(prev), MarginPurchase: String(Math.round(bal * 0.05)),
+          MarginSales: String(Math.round(bal * 0.04)), CashRedemption: '1', MarginPurchaseBalance: String(bal), MarginPurchaseQuota: String(bal * 20), ShortSaleBalancePreviousDay: String(sp),
+          ShortSale: String(Math.round(sb * 0.12)), ShortConvering: String(Math.round(sb * 0.1)), StockRedemption: '0', ShortSaleBalance: String(sb), ShortSaleQuota: String(bal * 20), Offsetting: String(Math.round(sb * 0.05)), Note: '' };
         return { '股票代號': x[0], '股票名稱': x[1], '融資買進': String(Math.round(bal * 0.05)), '融資賣出': String(Math.round(bal * 0.04)), '融資現金償還': '3',
           '融資前日餘額': String(prev), '融資今日餘額': String(bal), '融資限額': String(bal * 20), '融券買進': String(Math.round(sb * 0.1)), '融券賣出': String(Math.round(sb * 0.12)),
           '融券現券償還': '0', '融券前日餘額': String(sp), '融券今日餘額': String(sb), '融券限額': String(bal * 20), '資券互抵': String(Math.round(sb * 0.05)), '註記': '' };
@@ -255,7 +257,8 @@
     }
     if (u.indexOf('t187ap11_') >= 0) {
       var titles = ['董事長', '董事', '董事', '獨立董事', '總經理', '副總經理'];
-      return stocksOf(u.indexOf('_O') >= 0 ? 'otc' : 'tse').reduce(function (acc, x) {
+      var isO = u.indexOf('_O') >= 0;
+      var list = stocksOf(isO ? 'otc' : 'tse').reduce(function (acc, x) {
         var r = rnd('dir' + x[0]);
         titles.forEach(function (t, i) {
           var sh = Math.round(r() * 5e7 / Math.sqrt(x[3]));
@@ -264,6 +267,10 @@
         });
         return acc;
       }, []);
+      if (isO) return list;
+      // 上市的這個端點實際上回 CSV
+      var hd = ['資料年月', '公司代號', '公司名稱', '職稱', '姓名', '目前持股', '設質股數', '設質股數佔持股比例'];
+      return [hd.join(',')].concat(list.map(function (o) { return hd.map(function (h) { return '"' + String(o[h]).replace(/"/g, '""') + '"'; }).join(','); })).join('\r\n') + '\r\n';
     }
     if (u.indexOf('t187ap05_') >= 0) {
       return stocksOf(u.indexOf('_O') >= 0 ? 'otc' : 'tse').map(function (x) {
@@ -279,16 +286,18 @@
       return stocksOf(u.indexOf('_O_') >= 0 ? 'otc' : 'tse').map(function (x) {
         var r = rnd('eps' + x[0]), rev = Math.round(x[3] * 4e5 * (0.5 + r()));
         var gm = 0.2 + r() * 0.4, om = gm * (0.3 + r() * 0.5), nm = om * 0.8;
-        return { '出表日期': '1151110', '年度': '115', '季別': '3', '公司代號': x[0], '公司名稱': x[1], '營業收入': String(rev),
+        var head = u.indexOf('_O_') >= 0 ? { Date: '1151110', Year: '115', Season: '3', SecuritiesCompanyCode: x[0], CompanyName: x[1] } : { '出表日期': '1151110', '年度': '115', '季別': '3', '公司代號': x[0], '公司名稱': x[1] };
+        return Object.assign(head, { '營業收入': String(rev),
           '營業毛利（毛損）淨額': String(Math.round(rev * gm)), '營業利益（損失）': String(Math.round(rev * om)), '本期淨利（淨損）': String(Math.round(rev * nm)),
-          '基本每股盈餘（元）': (x[3] * (0.02 + r() * 0.05)).toFixed(2) };
+          '基本每股盈餘（元）': (x[3] * (0.02 + r() * 0.05)).toFixed(2) });
       });
     }
-    if (u.indexOf('t187ap45_') >= 0) {
+    if (u.indexOf('t187ap45_') >= 0 || u.indexOf('t187ap39_') >= 0) {
       return stocksOf(u.indexOf('_O') >= 0 ? 'otc' : 'tse').reduce(function (acc, x) {
         var r = rnd('div' + x[0]);
         [114, 113, 112].forEach(function (y) {
-          acc.push({ '公司代號': x[0], '公司名稱': x[1], '股利年度': String(y), '期別': '年度', '董事會決議（擬議）股利分派日': (y + 1) + '/03/12',
+          acc.push({ '公司代號': x[0], '公司名稱': x[1], '股利年度': String(y), '股利所屬年(季)度': '年度', '期別': '1', '董事會（擬議）股利分派日': (y + 1) + '0312',
+            '股東配發-股東配發之現金(股利)總金額(元)': '233391284730', '股東配發-股東配股總股數(股)': '0',
             '股東配發-盈餘分配之現金股利(元/股)': (x[3] * (0.015 + r() * 0.03)).toFixed(4), '股東配發-法定盈餘公積發放之現金(元/股)': '0',
             '股東配發-資本公積發放之現金(元/股)': '0', '股東配發-盈餘轉增資配股(元/股)': r() < 0.2 ? '0.5000' : '0' });
         });
@@ -296,7 +305,12 @@
       }, []);
     }
     if (u.indexOf('mopsfin_t187ap03_O') >= 0) {
-      return stocksOf('otc').map(function (x) { return profileRow(x); });
+      return stocksOf('otc').map(function (x) {
+        var p = profileRow(x);
+        return { Date: '1151204', SecuritiesCompanyCode: x[0], CompanyName: p['公司名稱'], CompanyAbbreviation: x[1], Chairman: p['董事長'], GeneralManager: p['總經理'],
+          DateOfIncorporation: p['成立日期'], DateOfListing: p['上市日期'], 'Paidin.Capital.NTDollars': p['實收資本額'], IssueShares: p['已發行普通股數或TDR原股發行股數'],
+          Address: p['住址'], WebAddress: p['網址'], Spokesman: p['發言人'], AccountingFirm: p['簽證會計師事務所'] };
+      });
     }
     return undefined;
   }

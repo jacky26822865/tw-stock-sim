@@ -18,7 +18,7 @@ var AH_URLS = {
   revenue: ['https://openapi.twse.com.tw/v1/opendata/t187ap05_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O'],
   eps: ['ci', 'basi', 'bd', 'fh', 'ins', 'mim'].map(function (t) { return 'https://openapi.twse.com.tw/v1/opendata/t187ap06_L_' + t; })
     .concat(['ci', 'basi', 'bd', 'fh', 'ins', 'mim'].map(function (t) { return 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_' + t; })),
-  dividend: ['https://openapi.twse.com.tw/v1/opendata/t187ap45_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap45_O'],
+  dividend: ['https://openapi.twse.com.tw/v1/opendata/t187ap45_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap39_O'],
   profile: ['https://openapi.twse.com.tw/v1/opendata/t187ap03_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O', 'https://openapi.twse.com.tw/v1/opendata/t187ap03_O']
 };
 
@@ -38,7 +38,7 @@ function afterHours(symbol, kind) {
 
 function indexed_(kind, symbol) {
   var cache = CacheService.getScriptCache();
-  var key = 'ah_' + kind + '_';
+  var key = 'ah2_' + kind + '_';
   var hit = cache.get(key + symbol);
   if (hit !== null && hit !== undefined) return hit === '-' ? null : JSON.parse(hit);
   if (cache.get(key + '_loaded')) return null; // 剛抓過整包，這檔就是沒有資料
@@ -70,6 +70,43 @@ function fetchText_(url) {
   } catch (e) { console.warn('fetch failed', url, e); return null; }
 }
 
+/** 抓 JSON 陣列；有些端點（例如上市董監持股）其實回 CSV，就照標題列轉成物件 */
+function fetchRows_(url) {
+  var t = fetchText_(url);
+  if (!t) return null;
+  t = t.replace(/^\uFEFF/, '');
+  var c0 = t.trim().charAt(0);
+  if (c0 === '[') { try { return JSON.parse(t); } catch (e) { return null; } }
+  if (c0 === '<' || c0 === '{') return null;
+  var lines = parseCsv_(t);
+  if (lines.length < 2) return null;
+  var head = lines[0].map(function (h) { return String(h).trim(); });
+  return lines.slice(1).filter(function (l) { return l.length >= head.length - 1; }).map(function (l) {
+    var o = {}; head.forEach(function (h, i) { o[h] = l[i] === undefined ? '' : l[i]; }); return o;
+  });
+}
+/** 簡單 CSV 解析（支援引號裡有逗號、兩個引號代表一個引號） */
+function parseCsv_(t) {
+  var rows = [], row = [], cur = '', q = false;
+  for (var i = 0; i < t.length; i++) {
+    var ch = t.charAt(i);
+    if (q) {
+      if (ch === '"') { if (t.charAt(i + 1) === '"') { cur += '"'; i++; } else q = false; } else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && t.charAt(i + 1) === '\n') i++;
+      row.push(cur); cur = '';
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+    } else cur += ch;
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+/** 英文欄位（櫃買中心 OpenAPI）用完全相同的名稱取值 */
+function en_(row, keys) { for (var i = 0; i < keys.length; i++) if (row[keys[i]] !== undefined && row[keys[i]] !== '') return row[keys[i]]; return undefined; }
+
 /** 欄位名稱不固定：找「名稱包含這些字」的欄位 */
 function pick_(row, words, not) {
   var keys = Object.keys(row);
@@ -89,7 +126,7 @@ function loadDataset_(kind) {
   var add = function (code, v) { (map[code] = map[code] || []).push(v); };
   var json = function (urls) {
     var out = [];
-    urls.forEach(function (u) { var d = fetchJson_(u); if (Array.isArray(d)) out = out.concat(d); });
+    urls.forEach(function (u) { var d = fetchRows_(u); if (d) out = out.concat(d); });
     return out;
   };
   if (kind === 'holders') {
@@ -108,7 +145,13 @@ function loadDataset_(kind) {
   rows.forEach(function (r) {
     var code = codeOf_(r);
     if (!code) return;
-    if (kind === 'margin') {
+    if (kind === 'margin' && r.MarginPurchaseBalance !== undefined) {
+      add(code, {
+        mBuy: num_(r.MarginPurchase), mSell: num_(r.MarginSales), mBal: num_(r.MarginPurchaseBalance), mPrev: num_(r.MarginPurchaseBalancePreviousDay),
+        mLimit: num_(r.MarginPurchaseQuota), sBuy: num_(r.ShortConvering), sSell: num_(r.ShortSale), sBal: num_(r.ShortSaleBalance),
+        sPrev: num_(r.ShortSaleBalancePreviousDay), offset: num_(r.Offsetting)
+      });
+    } else if (kind === 'margin') {
       add(code, {
         mBuy: num_(pick_(r, ['資', '買進']) || pick_(r, ['MarginPurchase']) ), mSell: num_(pick_(r, ['資', '賣出'])),
         mBal: num_(pick_(r, ['資', '今日餘額']) || pick_(r, ['MarginPurchase', 'Balance'], ['Previous'])),
@@ -125,25 +168,32 @@ function loadDataset_(kind) {
         lastYear: num_(pick_(r, ['去年當月營收'])), mom: num_(pick_(r, ['上月比較增減'])), yoy: num_(pick_(r, ['去年同月增減'])),
         cum: num_(pick_(r, ['當月累計營收'])), cumLast: num_(pick_(r, ['去年累計營收'])), cumYoy: num_(pick_(r, ['前期比較增減'])) });
     } else if (kind === 'eps') {
-      add(code, { year: String(pick_(r, ['年度']) || ''), q: String(pick_(r, ['季別']) || ''), eps: num_(pick_(r, ['每股盈餘'])),
+      add(code, { year: String(pick_(r, ['年度']) || en_(r, ['Year']) || ''), q: String(pick_(r, ['季別']) || en_(r, ['Season']) || ''), eps: num_(pick_(r, ['每股盈餘'])),
         revenue: num_(pick_(r, ['營業收入'], ['成本', '其他'])), gross: num_(pick_(r, ['營業毛利'])), opInc: num_(pick_(r, ['營業利益'])),
         net: num_(pick_(r, ['本期淨利'], ['歸屬'])) || num_(pick_(r, ['本期稅後淨利'])) });
     } else if (kind === 'dividend') {
       var cash = 0, stock = 0;
       Object.keys(r).forEach(function (k) {
-        if (k.indexOf('元/股') < 0 && k.indexOf('(元)') < 0) return;
+        if (k.indexOf('元/股') < 0) return; // 只取每股金額，不要「總金額」
         if (k.indexOf('現金') >= 0) cash += num_(r[k]);
         else if (k.indexOf('配股') >= 0 || k.indexOf('股票股利') >= 0) stock += num_(r[k]);
       });
-      add(code, { year: String(pick_(r, ['股利年度']) || pick_(r, ['年度']) || ''), period: String(pick_(r, ['期別']) || ''),
+      var per = String(pick_(r, ['股利所屬年']) || '').trim();
+      add(code, { year: String(pick_(r, ['股利年度']) || pick_(r, ['年度']) || ''), period: per && per !== '年度' ? per : '',
         cash: Math.round(cash * 10000) / 10000, stock: Math.round(stock * 10000) / 10000,
-        date: String(pick_(r, ['董事會', '日期']) || pick_(r, ['決議', '日期']) || '') });
+        date: String(pick_(r, ['董事會', '日']) || '') });
     } else if (kind === 'profile') {
       var out = {};
       [['公司名稱', '公司名稱'], ['董事長', '董事長'], ['總經理', '總經理'], ['成立日期', '成立日期'], ['上市日期', '上市日期'], ['上櫃日期', '上櫃日期'],
         ['實收資本額', '實收資本額'], ['已發行普通股數', '發行股數'], ['住址', '地址'], ['網址', '網址'], ['發言人', '發言人'], ['簽證會計師事務所', '會計師事務所']]
         .forEach(function (p) { var v = pick_(r, [p[0]]); if (v !== undefined && String(v).trim()) out[p[1]] = String(v).trim(); });
-      map[code] = [out];
+      // 櫃買中心的欄位是英文
+      [[['CompanyName'], '公司名稱'], [['Chairman'], '董事長'], [['GeneralManager'], '總經理'], [['DateOfIncorporation'], '成立日期'], [['DateOfListing'], '上櫃日期'],
+        [['Paidin.Capital.NTDollars'], '實收資本額'], [['IssueShares'], '發行股數'], [['Address'], '地址'], [['WebAddress'], '網址'], [['Spokesman'], '發言人'], [['AccountingFirm'], '會計師事務所']]
+        .forEach(function (p) { var v = en_(r, p[0]); if (v !== undefined && String(v).trim() && !out[p[1]]) out[p[1]] = String(v).trim(); });
+      var prev = (map[code] || [{}])[0]; // 同一家公司可能出現在好幾個來源，合併而不是覆蓋
+      Object.keys(out).forEach(function (k) { if (!prev[k]) prev[k] = out[k]; });
+      map[code] = [prev];
     }
   });
   return map;
@@ -180,7 +230,7 @@ function recentTradeDates_(n) {
  */
 function instiDay_(date, market, symbol) {
   var cache = CacheService.getScriptCache();
-  var key = 'ah_in_' + market + date + '_';
+  var key = 'ah2_in_' + market + date + '_';
   var mark = cache.get(key + '_loaded');
   if (mark === '0') return undefined;
   if (!mark) {
@@ -252,4 +302,16 @@ function marketTable_() {
   var res = { date: date, cols: ['symbol', 'name', 'otc', 'close', 'change', 'volume', 'valueM', 'industry'], rows: out };
   try { var str = JSON.stringify(res); if (str.length < 95000) cache.put('mtable', str, 3600); } catch (e) { /* 太大就不快取 */ }
   return res;
+}
+
+/** 檢查資料來源連不連得到（只能查上面列出的來源，給管理者除錯用） */
+function ahDiag_(src, date) {
+  var urls = { instiTse: AH_URLS.instiTse + (date || tpeDate_(new Date(Date.now() - 86400000))), holders: AH_URLS.holders };
+  Object.keys(AH_URLS).forEach(function (k) { if (Array.isArray(AH_URLS[k])) AH_URLS[k].forEach(function (u, i) { urls[k + i] = u; }); });
+  if (!urls[src]) return { sources: Object.keys(urls) };
+  try {
+    var r = UrlFetchApp.fetch(urls[src], FETCH_OPTS);
+    var t = r.getContentText();
+    return { src: src, code: r.getResponseCode(), length: t.length, head: t.slice(0, 300) };
+  } catch (e) { return { src: src, error: String(e) }; }
 }

@@ -871,7 +871,7 @@
     }
     if (key === 'dividend') {
       var q = S.quotes[sym];
-      return tbl(['股利年度', '現金(元)', '股票(元)', '殖利率'], d.slice().sort(function (a, b) { return b.year < a.year ? -1 : 1; }).map(function (x) {
+      return tbl(['股利年度', '現金(元)', '股票(元)', '殖利率'], d.slice().sort(function (a, b) { return a.year !== b.year ? (b.year < a.year ? -1 : 1) : String(b.period).localeCompare(String(a.period)); }).slice(0, 12).map(function (x) {
         return [esc(x.year) + (x.period && x.period !== '年度' ? ' ' + esc(x.period) : ''), x.cash.toFixed(2), x.stock.toFixed(2), q && q.price ? (x.cash / q.price * 100).toFixed(2) + '%' : '--'];
       })) + '<div class="note" style="padding:6px 0 0">殖利率用目前股價計算。除權息日期以公司公告為準。</div>';
     }
