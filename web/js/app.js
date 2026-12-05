@@ -809,7 +809,7 @@
     var el = sheet('<h3>' + AH_TITLE[key] + ' <small class="muted" style="font-weight:400">' + esc(stockName(sym)) + '</small></h3><div id="ah-body"><div class="skeleton" style="height:160px"></div></div>');
     ahLoad(sym, kind).then(function (d) {
       var box = el.querySelector('#ah-body');
-      if (box) box.innerHTML = d && d.data ? afterDetail(key, d.data, sym) : '<div class="empty" style="padding:30px 0">目前沒有這項資料<br><span style="font-size:12px">可能還沒公布，或這檔股票沒有這類資料</span></div>';
+      if (box) box.innerHTML = d && d.data ? afterDetail(key, d.data, sym) : '<div class="empty" style="padding:30px 0">目前沒有這項資料<br><span style="font-size:12px">' + (key === 'insti' ? '上市股票的三大法人來自證交所網站，它目前不接受後端（Google 雲端）連線，所以暫時看不到；上櫃股票正常。' : '可能還沒公布，或這檔股票沒有這類資料') + '</span></div>';
     }).catch(function (e) { var box = el.querySelector('#ah-body'); if (box) box.innerHTML = '<div class="note">' + esc(e.message) + '</div>'; });
   }
   function tbl(head, rows, cls2) {
