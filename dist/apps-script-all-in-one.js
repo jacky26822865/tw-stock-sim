@@ -349,7 +349,7 @@ var TPEX_DAY_URL = 'https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingStock'
 var TWSE_PE_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL';
 var TPEX_PE_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis';
 var TWSE_CO_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L';
-var TPEX_CO_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_O';
+var TPEX_CO_URL = 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O';
 
 var INDUSTRY = { '01': '水泥工業', '02': '食品工業', '03': '塑膠工業', '04': '紡織纖維', '05': '電機機械', '06': '電器電纜',
   '08': '玻璃陶瓷', '09': '造紙工業', '10': '鋼鐵工業', '11': '橡膠工業', '12': '汽車工業', '14': '建材營造', '15': '航運業',
@@ -429,7 +429,7 @@ function refreshStockList() {
   });
   [TWSE_CO_URL, TPEX_CO_URL].forEach(function (url) {
     (fetchJson_(url) || []).forEach(function (x) {
-      var c = x['公司代號'], ind = x['產業別'];
+      var c = x['公司代號'] || x.SecuritiesCompanyCode, ind = x['產業別'] || x.SecuritiesIndustryCode;
       if (c && ind) ex(String(c).trim()).industry = INDUSTRY[pad2_(+ind)] || String(ind);
     });
   });
@@ -2038,7 +2038,7 @@ var AH_URLS = {
   eps: ['ci', 'basi', 'bd', 'fh', 'ins', 'mim'].map(function (t) { return 'https://openapi.twse.com.tw/v1/opendata/t187ap06_L_' + t; })
     .concat(['ci', 'basi', 'bd', 'fh', 'ins', 'mim'].map(function (t) { return 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_' + t; })),
   dividend: ['https://openapi.twse.com.tw/v1/opendata/t187ap45_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap39_O'],
-  profile: ['https://openapi.twse.com.tw/v1/opendata/t187ap03_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O', 'https://openapi.twse.com.tw/v1/opendata/t187ap03_O']
+  profile: ['https://openapi.twse.com.tw/v1/opendata/t187ap03_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O']
 };
 
 var AH_KINDS = { insti: 1, margin: 1, holders: 1, directors: 1, revenue: 1, eps: 1, dividend: 1, profile: 1 };
@@ -2317,7 +2317,7 @@ function marketTable_() {
   var out = rows.map(function (s) {
     if (s.date > date) date = String(s.date);
     return [s.symbol, s.name, s.market === 'otc' ? 1 : 0, num_(s.close), num_(s.change), num_(s.volume), Math.round(num_(s.value) / 1e6), s.industry || ''];
-  }).filter(function (r) { return r[3] > 0; });
+  }).filter(function (r) { return r[3] > 0 && /^(\d{4}|00\d{2,4}[A-Z]?)$/.test(r[0]); }); // 只留股票和 ETF，不要權證、債券
   var res = { date: date, cols: ['symbol', 'name', 'otc', 'close', 'change', 'volume', 'valueM', 'industry'], rows: out };
   try { var str = JSON.stringify(res); if (str.length < 95000) cache.put('mtable', str, 3600); } catch (e) { /* 太大就不快取 */ }
   return res;

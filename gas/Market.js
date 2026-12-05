@@ -8,7 +8,7 @@ var TPEX_DAY_URL = 'https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingStock'
 var TWSE_PE_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL';
 var TPEX_PE_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis';
 var TWSE_CO_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L';
-var TPEX_CO_URL = 'https://openapi.twse.com.tw/v1/opendata/t187ap03_O';
+var TPEX_CO_URL = 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O';
 
 var INDUSTRY = { '01': '水泥工業', '02': '食品工業', '03': '塑膠工業', '04': '紡織纖維', '05': '電機機械', '06': '電器電纜',
   '08': '玻璃陶瓷', '09': '造紙工業', '10': '鋼鐵工業', '11': '橡膠工業', '12': '汽車工業', '14': '建材營造', '15': '航運業',
@@ -88,7 +88,7 @@ function refreshStockList() {
   });
   [TWSE_CO_URL, TPEX_CO_URL].forEach(function (url) {
     (fetchJson_(url) || []).forEach(function (x) {
-      var c = x['公司代號'], ind = x['產業別'];
+      var c = x['公司代號'] || x.SecuritiesCompanyCode, ind = x['產業別'] || x.SecuritiesIndustryCode;
       if (c && ind) ex(String(c).trim()).industry = INDUSTRY[pad2_(+ind)] || String(ind);
     });
   });

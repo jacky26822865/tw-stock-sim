@@ -307,7 +307,7 @@
     if (u.indexOf('mopsfin_t187ap03_O') >= 0) {
       return stocksOf('otc').map(function (x) {
         var p = profileRow(x);
-        return { Date: '1151204', SecuritiesCompanyCode: x[0], CompanyName: p['公司名稱'], CompanyAbbreviation: x[1], Chairman: p['董事長'], GeneralManager: p['總經理'],
+        return { Date: '1151204', SecuritiesCompanyCode: x[0], CompanyName: p['公司名稱'], CompanyAbbreviation: x[1], SecuritiesIndustryCode: p['產業別'], Chairman: p['董事長'], GeneralManager: p['總經理'],
           DateOfIncorporation: p['成立日期'], DateOfListing: p['上市日期'], 'Paidin.Capital.NTDollars': p['實收資本額'], IssueShares: p['已發行普通股數或TDR原股發行股數'],
           Address: p['住址'], WebAddress: p['網址'], Spokesman: p['發言人'], AccountingFirm: p['簽證會計師事務所'] };
       });
